@@ -173,6 +173,96 @@ async function getDbUserId(req) {
 }
 
 /**
+ * Helper function to dynamically calculate and update user's cycle averages
+ * Requires at least 4 periods (which represents 3 full cycles)
+ */
+async function recalculateUserAverages(userId) {
+  try {
+    const periods = await prisma.period.findMany({
+      where: { userId },
+      orderBy: { startDate: 'asc' }, // Order chronologically to calculate cycle gaps
+    })
+
+    // We need at least 4 periods to have 3 complete cycles
+    if (periods.length < 4) {
+      console.log(`[Periods] Not enough data to recalculate averages for user ${userId}. Found: ${periods.length} periods.`)
+      return
+    }
+
+    let totalCycleDays = 0
+    let cycleCount = 0
+    let totalPeriodDays = 0
+    let periodCount = 0
+
+    // Calculate cycle lengths (days between consecutive start dates)
+    for (let i = 0; i < periods.length - 1; i++) {
+      const currentStart = new Date(periods[i].startDate)
+      const nextStart = new Date(periods[i+1].startDate)
+      
+      const diffTime = Math.abs(nextStart - currentStart)
+      const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24))
+      
+      // Filter out unrealistic cycles (e.g., entered by mistake)
+      if (diffDays >= 15 && diffDays <= 60) {
+        totalCycleDays += diffDays
+        cycleCount++
+      }
+    }
+
+    // Calculate period lengths (days between end date and start date)
+    for (const period of periods) {
+      if (period.endDate) {
+        const start = new Date(period.startDate)
+        const end = new Date(period.endDate)
+        
+        const diffTime = Math.abs(end - start)
+        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1 // +1 because same day = 1 day length
+        
+        // Filter out unrealistic period lengths
+        if (diffDays >= 1 && diffDays <= 15) {
+          totalPeriodDays += diffDays
+          periodCount++
+        }
+      }
+    }
+
+    const updates = {}
+    if (cycleCount >= 3) {
+      updates.averageCycleLength = Math.round(totalCycleDays / cycleCount)
+    }
+    
+    if (periodCount >= 3) { // Require at least 3 valid period lengths
+      updates.averagePeriodLength = Math.round(totalPeriodDays / periodCount)
+      updates.periodDuration = updates.averagePeriodLength
+    }
+
+    if (Object.keys(updates).length > 0) {
+      console.log(`[Periods] Recalculated averages for user ${userId}:`, updates)
+      
+      const existingSettings = await prisma.userSettings.findUnique({
+        where: { userId }
+      })
+      
+      if (existingSettings) {
+        await prisma.userSettings.update({
+          where: { userId },
+          data: updates
+        })
+      } else {
+        await prisma.userSettings.create({
+          data: {
+            userId,
+            ...updates
+          }
+        })
+      }
+    }
+  } catch (error) {
+    console.error('[Periods] Error recalculating averages:', error)
+  }
+}
+
+/**
  * GET /api/periods
  * Get all periods for the authenticated user
  */
@@ -274,6 +364,9 @@ router.post('/', async (req, res) => {
     })
     console.log('[Periods] Verified period in database:', verifyPeriod ? 'Yes' : 'No')
 
+    // Asynchronously recalculate averages (don't block the response)
+    recalculateUserAverages(dbUserId).catch(err => console.error(err))
+
     res.json({
       success: true,
       period: {
@@ -334,6 +427,9 @@ router.patch('/:id', async (req, res) => {
       data: updateData,
     })
 
+    // Asynchronously recalculate averages (don't block the response)
+    recalculateUserAverages(dbUserId).catch(err => console.error(err))
+
     res.json({
       success: true,
       period: {
@@ -375,6 +471,9 @@ router.delete('/:id', async (req, res) => {
     await prisma.period.delete({
       where: { id },
     })
+
+    // Asynchronously recalculate averages (don't block the response)
+    recalculateUserAverages(dbUserId).catch(err => console.error(err))
 
     res.json({
       success: true,
