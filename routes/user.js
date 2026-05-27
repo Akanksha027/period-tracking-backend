@@ -206,17 +206,6 @@ router.get('/', async (req, res) => {
             where: { id: dbUser.id },
             data: {
               clerkId: req.user.clerkId,
-              userType: dbUser.userType || 'SELF',
-            },
-            include: {
-              settings: true,
-            },
-          })
-        } else if (!dbUser.userType || dbUser.userType !== 'SELF') {
-          dbUser = await prisma.user.update({
-            where: { id: dbUser.id },
-            data: {
-              userType: 'SELF',
             },
             include: {
               settings: true,
@@ -343,26 +332,12 @@ router.get('/', async (req, res) => {
       }
     }
 
-    // If no user found at all, create SELF entry if not forcing OTHER
+    // If no user found at all, DO NOT create one automatically. Return 404.
     if (!dbUser && !forceOther) {
-      console.log('[User GET] No user found, creating new SELF user')
-      const userName = req.user.firstName || req.user.lastName
-        ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim()
-        : null
-
-      dbUser = await prisma.user.create({
-        data: {
-          email: req.user.email,
-          clerkId: req.user.clerkId,
-          name: userName,
-          userType: 'SELF', // Default to SELF for regular login
-          settings: {
-            create: {},
-          },
-        },
-        include: {
-          settings: true,
-        },
+      console.log('[User GET] No user found, returning 404 so frontend handles it (Choose Login Type)')
+      return res.status(404).json({
+        error: 'USER_NOT_FOUND',
+        message: 'User profile does not exist yet. Please select a login type in the app.',
       })
     } else if (!dbUser && forceOther) {
       console.log('[User GET] Forced OTHER mode but no viewer record found');
