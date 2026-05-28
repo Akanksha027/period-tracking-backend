@@ -318,13 +318,44 @@ router.post('/', async (req, res) => {
       return res.status(500).json({ error: 'Could not identify user in database' })
     }
 
+    // Check if this is the user's first real period being logged
+    const existingPeriodsCount = await prisma.period.count({
+      where: { userId: dbUserId }
+    })
+
+    const userSettings = await prisma.userSettings.findUnique({
+      where: { userId: dbUserId },
+    })
+
+    const periodLength = userSettings?.periodDuration || userSettings?.averagePeriodLength || 5
+
+    // If they have 0 periods but they have a lastPeriodDate in settings (from onboarding),
+    // and that date is BEFORE the new period they are logging, save it as a real period so it doesn't disappear!
+    if (existingPeriodsCount === 0 && userSettings?.lastPeriodDate) {
+      const oldLastDate = new Date(userSettings.lastPeriodDate)
+      const newStartDate = new Date(startDate)
+      
+      if (oldLastDate < newStartDate) {
+        // Calculate end date for the old period
+        const oldEndDate = new Date(oldLastDate)
+        oldEndDate.setDate(oldEndDate.getDate() + periodLength - 1)
+        oldEndDate.setHours(23, 59, 59, 999)
+        
+        await prisma.period.create({
+          data: {
+            userId: dbUserId,
+            startDate: oldLastDate,
+            endDate: oldEndDate,
+            flowLevel: 'medium',
+          }
+        })
+        console.log('[Periods] Converted onboarding lastPeriodDate into a real period:', oldLastDate)
+      }
+    }
+
     // Get user settings to calculate endDate if not provided
     let calculatedEndDate = endDate ? new Date(endDate) : null
     if (!calculatedEndDate) {
-      const userSettings = await prisma.userSettings.findUnique({
-        where: { userId: dbUserId },
-      })
-      const periodLength = userSettings?.periodDuration || userSettings?.averagePeriodLength || 5
       calculatedEndDate = new Date(startDate)
       calculatedEndDate.setDate(calculatedEndDate.getDate() + periodLength - 1)
       calculatedEndDate.setHours(23, 59, 59, 999)
@@ -350,6 +381,20 @@ router.post('/', async (req, res) => {
         flowLevel: flowLevel || null,
       },
     })
+
+    // Update the lastPeriodDate in settings to reflect the most recent period
+    const allUserPeriods = await prisma.period.findMany({
+      where: { userId: dbUserId },
+      orderBy: { startDate: 'desc' },
+      take: 1
+    })
+    
+    if (allUserPeriods.length > 0) {
+      await prisma.userSettings.update({
+        where: { userId: dbUserId },
+        data: { lastPeriodDate: allUserPeriods[0].startDate }
+      })
+    }
 
     console.log('[Periods] Period created successfully:', {
       id: period.id,
@@ -427,6 +472,20 @@ router.patch('/:id', async (req, res) => {
       data: updateData,
     })
 
+    // Update the lastPeriodDate in settings to reflect the most recent period
+    const allUserPeriods = await prisma.period.findMany({
+      where: { userId: dbUserId },
+      orderBy: { startDate: 'desc' },
+      take: 1
+    })
+    
+    if (allUserPeriods.length > 0) {
+      await prisma.userSettings.update({
+        where: { userId: dbUserId },
+        data: { lastPeriodDate: allUserPeriods[0].startDate }
+      })
+    }
+
     // Asynchronously recalculate averages (don't block the response)
     recalculateUserAverages(dbUserId).catch(err => console.error(err))
 
@@ -470,6 +529,18 @@ router.delete('/:id', async (req, res) => {
 
     await prisma.period.delete({
       where: { id },
+    })
+
+    // Update the lastPeriodDate in settings to reflect the most recent period, or null if none
+    const allUserPeriods = await prisma.period.findMany({
+      where: { userId: dbUserId },
+      orderBy: { startDate: 'desc' },
+      take: 1
+    })
+    
+    await prisma.userSettings.update({
+      where: { userId: dbUserId },
+      data: { lastPeriodDate: allUserPeriods.length > 0 ? allUserPeriods[0].startDate : null }
     })
 
     // Asynchronously recalculate averages (don't block the response)

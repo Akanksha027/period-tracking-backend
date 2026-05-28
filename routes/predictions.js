@@ -138,19 +138,6 @@ router.post('/ai', async (req, res) => {
  * Get static predictions (fallback if AI is unavailable)
  */
 
-// Already configured in predictions.js
-router.post('/ai', async (req, res) => {
-    const dbUserId = await getDbUserId(req)
-
-    // Call n8n webhook
-    const response = await axios.post(
-        process.env.N8N_WEBHOOK_URL,
-        { user_id: dbUserId }
-    )
-
-    return res.json(response.data)
-})
-
 
 
 router.get('/static', async (req, res) => {
