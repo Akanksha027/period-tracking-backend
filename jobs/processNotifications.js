@@ -100,6 +100,18 @@ export async function processDailyNotifications() {
           'How are you feeling today? Tap to log your symptoms and moods.',
           { type: 'log_prompt' }
         );
+
+        // Send to OTHER (Partner)
+        const userName = user.name || 'Your partner';
+        await sendNotificationToUser(
+          user.id,
+          'VIEWER',
+          'SYMPTOM_PROMPT',
+          'Symptom Log Reminder',
+          `${userName} hasn't logged her symptoms today. Maybe gently check in on how she's doing?`,
+          { type: 'log_prompt' }
+        );
+
         results.symptomRemindersSent++;
       }
     }
