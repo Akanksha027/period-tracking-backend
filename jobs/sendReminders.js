@@ -9,6 +9,7 @@
 import prisma from '../lib/prisma.js'
 import { clerk } from '../lib/clerk.js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24
 
@@ -339,9 +340,26 @@ export async function sendRemindersToUsers() {
         if (reminder) {
           console.log(`[Reminder Job] Generated reminder for user ${user.id}: ${reminder.message.substring(0, 50)}...`)
           
-          // TODO: Send push notification here
-          // For now, we just save the reminder to the database
-          // You'll need to integrate with Expo Push Notifications or similar
+          // Send push notification to SELF
+          await sendNotificationToUser(
+            user.id,
+            'SELF',
+            'AI_TIP',
+            'Daily Insight',
+            reminder.message,
+            { type: 'ai_reminder', reminderId: reminder.id }
+          );
+
+          // Send to OTHER (Partner)
+          const userName = user.name || 'Your partner';
+          await sendNotificationToUser(
+            user.id,
+            'VIEWER',
+            'VIEWER_TIP',
+            `Update on ${userName}`,
+            `${userName}'s insight today: ${reminder.message}`,
+            { type: 'ai_reminder', reminderId: reminder.id }
+          );
           
           results.sent++
         } else {

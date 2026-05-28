@@ -2,6 +2,7 @@ import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import jwt from 'jsonwebtoken'
+import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
 const router = express.Router()
 
@@ -164,6 +165,21 @@ router.post('/', async (req, res) => {
         type,
       },
     })
+
+    // Send push notification to partners
+    prisma.user.findUnique({ where: { id: dbUserId } }).then(user => {
+      if (user && user.userType === 'SELF') {
+        const userName = user.name || 'Your partner';
+        sendNotificationToUser(
+          user.id,
+          'VIEWER',
+          'MOOD_SUPPORT',
+          `Mood Update from ${userName}`,
+          `${userName} is feeling ${type} today. Send some love!`,
+          { type: 'mood_alert' }
+        ).catch(err => console.error('Background notification error:', err));
+      }
+    }).catch(err => console.error('Failed to lookup user for notification:', err));
 
     res.json({
       success: true,

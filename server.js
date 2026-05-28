@@ -11,6 +11,8 @@ import chatRoutes from './routes/chat.js'
 import reminderRoutes from './routes/reminders.js'
 import predictionsRoutes from './routes/predictions.js'
 import notificationRoutes from './routes/notifications.js'
+import { sendRemindersToUsers } from './jobs/sendReminders.js'
+import { processDailyNotifications } from './jobs/processNotifications.js'
 
 // Verify chat route is loaded
 if (!chatRoutes) {
@@ -133,6 +135,17 @@ if (process.env.VERCEL !== '1' && !process.env.VERCEL_ENV) {
     console.log(`   POST   /api/login-for-other/verify-otp`)
     console.log(`   POST   /api/login-for-other/complete-login`)
     console.log(`   GET    /health`)
+    
+    // Start background jobs
+    console.log(`[Server] Starting background jobs (Interval: 1 hour)`)
+    setInterval(async () => {
+      try {
+        await processDailyNotifications()
+        await sendRemindersToUsers()
+      } catch (err) {
+        console.error('[Server] Background jobs error:', err)
+      }
+    }, 60 * 60 * 1000) // Every hour
   })
 }
 

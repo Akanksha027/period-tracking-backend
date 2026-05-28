@@ -2,6 +2,7 @@ import express from 'express'
 import jwt from 'jsonwebtoken'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
+import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
 const router = express.Router()
 
@@ -182,6 +183,33 @@ router.delete('/register-token', async (req, res) => {
   } catch (error) {
     console.error('[Notifications] Failed to unregister push token:', error)
     return res.status(500).json({ error: 'Failed to unregister push token', details: error.message })
+  }
+})
+
+router.post('/test', async (req, res) => {
+  try {
+    const dbUser = await resolveDbUser(req.user?.clerkId, req.user?.email)
+    if (!dbUser) {
+      return res.status(404).json({ error: 'User not found' })
+    }
+
+    const sent = await sendNotificationToUser(
+      dbUser.id,
+      'SELF', // Send to self for testing
+      'PERIOD_COUNTDOWN',
+      'Test Notification',
+      'This is a test notification from the Period Tracker app!',
+      { type: 'test' }
+    )
+
+    if (sent) {
+      return res.json({ success: true, message: 'Test notification sent' })
+    } else {
+      return res.status(400).json({ error: 'No tokens found or failed to send' })
+    }
+  } catch (error) {
+    console.error('[Notifications] Failed to send test notification:', error)
+    return res.status(500).json({ error: 'Failed to send test notification', details: error.message })
   }
 })
 
