@@ -171,25 +171,18 @@ Average Period Length: ${settings?.periodDuration || settings?.averagePeriodLeng
     // Try multiple models in order of preference (same as chat route)
     const modelNames = ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-flash-latest', 'gemini-pro-latest']
     
-    const prompt = `You are a supportive and caring period health assistant. Generate a personalized reminder message for a user based on their cycle phase and today's mood/symptoms.
+    const prompt = `You are a supportive and caring period health assistant. Generate personalized reminder messages based on the user's cycle phase, moods, and symptoms.
 
 ${context}
 
-Generate a short, warm, and supportive reminder message (2-3 sentences max) that includes:
-1. A brief acknowledgment of their current cycle phase
-2. A motivational or supportive message tailored to their phase
-3. A helpful tip or knowledge based on their phase and today's mood/symptoms
+You must return a raw JSON object (without markdown code blocks) with EXACTLY two fields:
+1. "selfMessage": A short, warm, and supportive message (2-3 sentences max) for the user herself. Acknowledge her phase, provide motivation, and give a practical tip based on her mood/symptoms.
+2. "partnerMessage": A short, helpful message (2-3 sentences max) for her partner. Explain what phase she is in and give specific advice on how the partner can best support her today (e.g., "She is in her Luteal phase, try giving her extra care and a massage today.").
 
-The message should be:
-- Warm, supportive, and empathetic
-- Phase-appropriate (mention their phase if relevant)
-- Consider their mood today (if they're feeling down, be extra supportive)
-- Include one practical tip or knowledge
-- Keep it concise (2-3 sentences)
-
-Generate ONLY the reminder message, no additional text or explanations.`
+Ensure the response is valid JSON format. Do not include any other text.`
 
     let reminderText = null
+    let partnerText = null
     let lastError = null
     
     for (const modelName of modelNames) {
@@ -197,7 +190,11 @@ Generate ONLY the reminder message, no additional text or explanations.`
         const model = genAI.getGenerativeModel({ model: modelName })
         const result = await model.generateContent(prompt)
         const response = await result.response
-        reminderText = response.text().trim()
+        const rawText = response.text().trim()
+        const jsonString = rawText.replace(/^```json/i, '').replace(/```$/, '').trim()
+        const parsed = JSON.parse(jsonString)
+        reminderText = parsed.selfMessage
+        partnerText = parsed.partnerMessage
         console.log(`[Reminder Job] Successfully generated reminder using model: ${modelName}`)
         break
       } catch (error) {
@@ -225,6 +222,7 @@ Generate ONLY the reminder message, no additional text or explanations.`
     return {
       reminderId: reminder.id,
       message: reminderText,
+      partnerMessage: partnerText,
       phase: cycleInfo.phase,
       cycleDay: cycleInfo.cycleDay,
     }
@@ -278,28 +276,28 @@ export async function sendRemindersToUsers() {
           orderBy: { sentAt: 'desc' },
         })
 
-        if (lastReminder) {
-          const hoursSinceLastReminder = (Date.now() - new Date(lastReminder.sentAt).getTime()) / (1000 * 60 * 60)
-          // Check if reminder was sent in last 3 hours (to allow multiple reminders per day)
-          if (hoursSinceLastReminder < 3) {
-            console.log(`[Reminder Job] Skipping user ${user.id} - reminder sent ${hoursSinceLastReminder.toFixed(1)} hours ago`)
-            results.skipped++
-            continue
-          }
-        }
+        // if (lastReminder) {
+        //   const hoursSinceLastReminder = (Date.now() - new Date(lastReminder.sentAt).getTime()) / (1000 * 60 * 60)
+        //   // Check if reminder was sent in last 3 hours (to allow multiple reminders per day)
+        //   if (hoursSinceLastReminder < 3) {
+        //     console.log(`[Reminder Job] Skipping user ${user.id} - reminder sent ${hoursSinceLastReminder.toFixed(1)} hours ago`)
+        //     results.skipped++
+        //     continue
+        //   }
+        // }
         
-        // Also check if reminder was sent today (for daily cron - prevent duplicates)
-        const todayCheck = new Date()
-        todayCheck.setHours(0, 0, 0, 0)
-        const lastReminderDate = lastReminder ? new Date(lastReminder.sentAt) : null
-        if (lastReminderDate) {
-          lastReminderDate.setHours(0, 0, 0, 0)
-          if (lastReminderDate.getTime() === todayCheck.getTime()) {
-            console.log(`[Reminder Job] Skipping user ${user.id} - reminder already sent today`)
-            results.skipped++
-            continue
-          }
-        }
+        // // Also check if reminder was sent today (for daily cron - prevent duplicates)
+        // const todayCheck = new Date()
+        // todayCheck.setHours(0, 0, 0, 0)
+        // const lastReminderDate = lastReminder ? new Date(lastReminder.sentAt) : null
+        // if (lastReminderDate) {
+        //   lastReminderDate.setHours(0, 0, 0, 0)
+        //   if (lastReminderDate.getTime() === todayCheck.getTime()) {
+        //     console.log(`[Reminder Job] Skipping user ${user.id} - reminder already sent today`)
+        //     results.skipped++
+        //     continue
+        //   }
+        // }
 
         // Get today's symptoms and moods
         const today = new Date()
@@ -352,14 +350,16 @@ export async function sendRemindersToUsers() {
 
           // Send to OTHER (Partner)
           const userName = user.name || 'Your partner';
-          await sendNotificationToUser(
-            user.id,
-            'VIEWER',
-            'VIEWER_TIP',
-            `Update on ${userName}`,
-            `${userName}'s insight today: ${reminder.message}`,
-            { type: 'ai_reminder', reminderId: reminder.id }
-          );
+          if (reminder.partnerMessage) {
+            await sendNotificationToUser(
+              user.id,
+              'VIEWER',
+              'VIEWER_TIP',
+              `Update on ${userName}`,
+              reminder.partnerMessage,
+              { type: 'ai_reminder', reminderId: reminder.id }
+            );
+          }
           
           results.sent++
         } else {

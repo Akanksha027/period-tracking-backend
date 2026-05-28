@@ -2,6 +2,7 @@ import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import jwt from 'jsonwebtoken'
+import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
 const router = express.Router()
 
@@ -408,6 +409,25 @@ router.post('/', async (req, res) => {
       where: { id: period.id },
     })
     console.log('[Periods] Verified period in database:', verifyPeriod ? 'Yes' : 'No')
+
+    // Notify the VIEWER if the period starts today
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const periodStartDate = new Date(period.startDate)
+    periodStartDate.setHours(0, 0, 0, 0)
+
+    if (periodStartDate.getTime() === today.getTime()) {
+      const dbUser = await prisma.user.findUnique({ where: { id: dbUserId } })
+      const userName = dbUser?.name || 'Your partner'
+      await sendNotificationToUser(
+        dbUserId,
+        'VIEWER',
+        'PERIOD_STARTED',
+        `${userName}'s Period Started`,
+        `${userName} just logged that her period started today. Send her some love and extra care!`,
+        { type: 'period_logged' }
+      ).catch(e => console.error('[Periods] Error sending partner notification:', e))
+    }
 
     // Asynchronously recalculate averages (don't block the response)
     recalculateUserAverages(dbUserId).catch(err => console.error(err))
