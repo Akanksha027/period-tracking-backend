@@ -137,14 +137,18 @@ router.post('/', verifyClerkAuth, requireAccount, async (req, res) => {
       return res.status(404).json({ error: 'User not found' })
     }
 
-    const trackedUserName = dbUserWithData.name || viewerRecord?.viewedUser?.name || req.user.firstName || 'there'
+    const isViewerMode = viewerRecord?.userType === 'OTHER' && viewerRecord?.viewedUser
+    // For a viewer, never fall back to the viewer's own name for the person they view.
+    const trackedUserName =
+      dbUserWithData.name ||
+      (isViewerMode ? dbUserWithData.email?.split('@')[0] : req.user.firstName) ||
+      'there'
     const userName = trackedUserName
     const viewerName =
       req.user.firstName ||
-      viewerRecord?.name ||
+      (viewerRecord?.name !== 'Viewer' && viewerRecord?.name) ||
       req.user.email?.split('@')[0] ||
       'there'
-    const isViewerMode = viewerRecord?.userType === 'OTHER' && viewerRecord?.viewedUser
     const conversationName = isViewerMode ? viewerName : trackedUserName
 
     // Check if Gemini API key is configured
@@ -154,7 +158,7 @@ router.post('/', verifyClerkAuth, requireAccount, async (req, res) => {
     }
 
     const participantInstruction = isViewerMode
-      ? `You are speaking with ${viewerName}, who is caring for ${trackedUserName}. Address ${viewerName} directly, refer to ${trackedUserName} in third-person, and focus on what ${viewerName} can do to help her. If data is missing, guide ${viewerName} on how to track observations rather than simply saying data is unavailable.`
+      ? `You are ${trackedUserName}'s assistant. You are speaking with ${viewerName}, who has view-only access to ${trackedUserName}'s profile. In your first reply, greet them like this: "Hi ${viewerName}, you're viewing ${trackedUserName}'s profile and I'm ${trackedUserName}'s assistant." Then say how ${trackedUserName} is today. They cannot log or change anything, so never ask them to add data in the app. You are speaking with ${viewerName}, who is caring for ${trackedUserName}. Address ${viewerName} directly, refer to ${trackedUserName} in third-person, and focus on what ${viewerName} can do to help her. If something has not been logged, say so plainly.`
       : `You are speaking directly with ${trackedUserName}. Address her needs personally and provide guidance tailored to her experiences.`
 
     const systemPrompt = `
