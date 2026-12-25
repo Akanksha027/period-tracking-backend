@@ -10,6 +10,31 @@ const router = express.Router()
 
 // All routes require authentication
 router.use(verifyClerkAuth)
+
+/**
+ * DELETE /api/user - erase the signed-in account. Declared before the viewer block
+ * because a viewer may delete their own account, and only that.
+ */
+router.delete('/', async (req, res) => {
+  try {
+    const account = await findAccount(prisma, req.user)
+    if (!account) {
+      return res.status(404).json({ error: 'USER_NOT_FOUND' })
+    }
+    // Access codes for the shared account go too, so a removed viewer cannot reuse one.
+    const sharedId = account.userType === 'OTHER' ? account.viewedUserId : account.id
+    // Records, letters and (for an owner) the viewer are removed by cascade.
+    await prisma.$transaction([
+      ...(sharedId ? [prisma.otpCode.deleteMany({ where: { userId: sharedId } })] : []),
+      prisma.user.delete({ where: { id: account.id } }),
+    ])
+    res.json({ success: true })
+  } catch (error) {
+    console.error('[User] Delete account error:', error)
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
 router.use(blockViewerWrites)
 
 /**
