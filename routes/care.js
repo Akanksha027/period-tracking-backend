@@ -9,7 +9,7 @@ const router = express.Router()
 router.use(requireAuth)
 router.use(requireAccount)
 
-const KINDS = ['hug', 'water', 'chocolate', 'love', 'letter']
+const KINDS = ['hug', 'kiss', 'love', 'flower', 'teddy', 'sparkle', 'chocolate', 'icecream', 'coffee', 'water', 'letter']
 const MAX_LENGTH = 300
 
 /** The owner and viewer this sign-in belongs to. viewerId is null if there is no viewer. */
@@ -73,7 +73,8 @@ router.post('/', async (req, res) => {
     if (!viewerId) return res.status(409).json({ error: 'No one is connected to this account yet.' })
 
     await prisma.careMessage.create({
-      data: { ownerId, viewerId, fromViewer: isViewer, senderName: firstName(req, account), kind, text },
+      // Stickers carry no words.
+      data: { ownerId, viewerId, fromViewer: isViewer, senderName: firstName(req, account), kind, text: kind === 'letter' ? text : '' },
     })
     res.status(201).json({ success: true })
   } catch (error) {
@@ -95,6 +96,21 @@ router.post('/read', async (req, res) => {
     res.json({ success: true })
   } catch (error) {
     console.error('[Care] Read error:', error)
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+/** DELETE /api/care/:id - unsend: only what you sent yourself, gone for both */
+router.delete('/:id', async (req, res) => {
+  try {
+    const { ownerId, viewerId, isViewer } = await pairFor(req)
+    const { count } = viewerId
+      ? await prisma.careMessage.deleteMany({ where: { id: req.params.id, ownerId, viewerId, fromViewer: isViewer } })
+      : { count: 0 }
+    if (!count) return res.status(404).json({ error: 'You can only unsend your own messages.' })
+    res.json({ success: true })
+  } catch (error) {
+    console.error('[Care] Delete error:', error)
     res.status(500).json({ error: 'Internal server error' })
   }
 })
