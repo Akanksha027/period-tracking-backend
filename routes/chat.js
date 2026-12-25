@@ -2,13 +2,14 @@ import express from 'express'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import prisma from '../lib/prisma.js'
 import { clerk } from '../lib/clerk.js'
-import jwt from 'jsonwebtoken'
 import {
   calculateCycleInfo,
   fromLocalDayNumber,
   getLocalDayNumber,
   inferTimezoneOffsetFromPeriods,
 } from '../utils/cycleInfo.js'
+
+import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
@@ -24,111 +25,6 @@ Hormone roles:
 • Estrogen regrows the endometrium during the proliferative (follicular) stage.
 • Progesterone from the corpus luteum stabilizes the endometrium during the secretory (luteal) stage.
 Align all explanations with these evidence-based definitions.`
-
-/**
- * Middleware to verify Clerk JWT token (reused from user.js)
- */
-async function verifyClerkAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing or invalid authorization header' })
-    }
-
-    const token = authHeader.substring(7)
-
-    if (!token) {
-      return res.status(401).json({ error: 'Missing token' })
-    }
-
-    // Try to get user from token
-    try {
-      let decoded = jwt.decode(token, { complete: true })
-      let userId = null
-      
-      if (decoded && decoded.payload && decoded.payload.sub) {
-        userId = decoded.payload.sub
-      } else if (decoded && decoded.sub) {
-        userId = decoded.sub
-      } else {
-        decoded = jwt.decode(token)
-        if (decoded && decoded.sub) {
-          userId = decoded.sub
-        }
-      }
-      
-      if (userId) {
-        try {
-          const clerkUser = await clerk.users.getUser(userId)
-          
-          req.user = {
-            id: clerkUser.id,
-            email: clerkUser.emailAddresses[0]?.emailAddress,
-            firstName: clerkUser.firstName,
-            lastName: clerkUser.lastName,
-            clerkId: clerkUser.id,
-          }
-          return next()
-        } catch (userError) {
-          console.error('[Chat Auth] Error getting user from Clerk:', userError.message)
-        }
-      }
-    } catch (tokenError) {
-      console.log('[Chat Auth] Token decode failed:', tokenError.message)
-    }
-
-    // Fallback: Try to get user from request body or query params
-    const { clerkId, email } = { ...req.body, ...req.query }
-
-    if (clerkId) {
-      try {
-        const clerkUser = await clerk.users.getUser(clerkId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          firstName: clerkUser.firstName,
-          lastName: clerkUser.lastName,
-          clerkId: clerkUser.id,
-        }
-        return next()
-      } catch (error) {
-        console.error('[Chat Auth] Error getting user by clerkId:', error)
-      }
-    }
-
-    if (email) {
-      try {
-        const users = await clerk.users.getUserList({ limit: 500 })
-        const userArray = Array.isArray(users) ? users : (users.data || [])
-        for (const user of userArray.slice(0, 100)) {
-          try {
-            const fullUser = await clerk.users.getUser(user.id)
-            if (fullUser.emailAddresses?.some(e => e.emailAddress === email)) {
-              req.user = {
-                id: fullUser.id,
-                email: fullUser.emailAddresses[0]?.emailAddress,
-                firstName: fullUser.firstName,
-                lastName: fullUser.lastName,
-                clerkId: fullUser.id,
-              }
-              return next()
-            }
-          } catch (err) {
-            continue
-          }
-        }
-      } catch (error) {
-        console.error('[Chat Auth] Error searching users:', error)
-      }
-    }
-
-    return res.status(401).json({ error: 'Unauthorized' })
-  } catch (error) {
-    console.error('[Chat Auth] Error:', error)
-    return res.status(401).json({ error: 'Unauthorized' })
-  }
-}
 
 /**
  * Helper function to find user by Clerk ID

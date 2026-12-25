@@ -1,11 +1,15 @@
 import express from 'express'
-import { supabase, supabaseAdmin } from '../lib/supabase.js'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import crypto from 'crypto'
-import jwt from 'jsonwebtoken'
+import { requireAuth } from '../lib/requireAuth.js'
 
 const router = express.Router()
+router.use(requireAuth)
+
+const OTP_MAX_ATTEMPTS = 5
+const OTP_MAX_PER_HOUR = 5
+const OTP_RESEND_WAIT_MS = 60 * 1000
 
 // Clean up expired OTPs every 5 minutes
 // Only run in non-serverless environments (local development)
@@ -15,9 +19,7 @@ if (typeof process !== 'undefined' && process.env.VERCEL !== '1' && !process.env
       const now = new Date()
       await prisma.otpCode.deleteMany({
         where: {
-          expiresAt: {
-            lt: now,
-          },
+          createdAt: { lt: new Date(now.getTime() - 60 * 60 * 1000) },
         },
       })
     } catch (error) {
@@ -30,7 +32,7 @@ if (typeof process !== 'undefined' && process.env.VERCEL !== '1' && !process.env
  * Generate 6-digit OTP
  */
 function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString()
+  return crypto.randomInt(100000, 1000000).toString()
 }
 
 /**
@@ -301,7 +303,7 @@ ${otp}
   console.log('[OTP EMAIL - NOT SENT - Email service not configured]')
   console.log(`To: ${email}`)
   console.log(`Subject: Login Verification Code - Period Tracker`)
-  console.log(`Your verification code is: ${otp}`)
+  if (process.env.NODE_ENV === 'development') console.log(`Your verification code is: ${otp}`)
   console.log(`This code expires in 10 minutes.`)
   console.log('='.repeat(80))
   console.log('⚠️  To enable email sending, configure Gmail SMTP (recommended - free, no domain needed):')
@@ -311,649 +313,30 @@ ${otp}
 }
 
 /**
- * Helper function to find user by email in Clerk
- */
-async function findUserByEmail(email) {
-  try {
-    // Log original email to detect corruption
-    console.log('[Login For Other] ===== START findUserByEmail =====')
-    console.log('[Login For Other] Original email received:', email)
-    console.log('[Login For Other] Email type:', typeof email)
-    console.log('[Login For Other] Email length:', email?.length)
-
-    const normalizedEmail = email.toLowerCase().trim()
-    console.log('[Login For Other] Normalized email:', normalizedEmail)
-    console.log('[Login For Other] Normalized email length:', normalizedEmail.length)
-    console.log('[Login For Other] Normalized email bytes:', Buffer.from(normalizedEmail).toString('hex'))
-
-    // Verify email format
-    if (!normalizedEmail.includes('@')) {
-      console.error('[Login For Other] ERROR: Invalid email format - no @ symbol')
-      return null
-    }
-
-    if (!normalizedEmail.includes('.com') && !normalizedEmail.includes('.net') && !normalizedEmail.includes('.org')) {
-      console.warn('[Login For Other] WARNING: Unusual email domain format')
-    }
-
-    // First, try to find user in our database (Prisma) for faster lookup
-    console.log('[Login For Other] Searching in database for email:', normalizedEmail)
-    const dbUser = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
-    })
-    console.log('[Login For Other] Database lookup result:', dbUser ? `Found user ${dbUser.id}` : 'Not found in database')
-
-    // Search for user in Clerk by email
-    try {
-      // Clerk SDK v4+ emailAddress filter doesn't work reliably, so we'll do manual search
-      console.log('[Login For Other] Searching Clerk for email:', normalizedEmail)
-      console.log('[Login For Other] Starting manual search (emailAddress filter not reliable in Clerk SDK v4+)')
-      try {
-        // Get users - Clerk SDK v4+ returns array directly
-        const allUsersResponse = await clerk.users.getUserList({ limit: 500 })
-
-        // Normalize response
-        let allUsers = null
-        if (Array.isArray(allUsersResponse)) {
-          allUsers = allUsersResponse
-        } else if (allUsersResponse?.data && Array.isArray(allUsersResponse.data)) {
-          allUsers = allUsersResponse.data
-        } else {
-          allUsers = []
-        }
-
-        console.log('[Login For Other] Total users retrieved for manual search:', allUsers.length)
-
-        if (allUsers.length > 0) {
-          console.log('[Login For Other] Starting manual search through', allUsers.length, 'users')
-
-          // Search through users by fetching full details and checking emails
-          let matchedUser = null
-          for (const user of allUsers) {
-            try {
-              // Get full user details to access emailAddresses
-              const fullUser = await clerk.users.getUser(user.id)
-
-              if (fullUser.emailAddresses && fullUser.emailAddresses.length > 0) {
-                // Check each email address
-                for (const emailObj of fullUser.emailAddresses) {
-                  const emailAddr = emailObj?.emailAddress?.toLowerCase()?.trim()
-                  console.log('[Login For Other] Checking email:', emailAddr, 'against:', normalizedEmail, 'Match:', emailAddr === normalizedEmail)
-
-                  if (emailAddr === normalizedEmail) {
-                    matchedUser = fullUser
-                    console.log('[Login For Other] User found via manual search:', {
-                      id: fullUser.id,
-                      email: emailObj.emailAddress,
-                    })
-                    break
-                  }
-                }
-              }
-
-              if (matchedUser) break
-            } catch (userError) {
-              // Skip if we can't fetch user details
-              continue
-            }
-          }
-
-          console.log('[Login For Other] Manual search completed. Found match:', !!matchedUser)
-
-          if (matchedUser) {
-            const userEmail = matchedUser.emailAddresses?.[0]?.emailAddress || normalizedEmail
-
-            // Sync to database if not exists
-            if (!dbUser) {
-              try {
-                await prisma.user.create({
-                  data: {
-                    email: normalizedEmail,
-                    clerkId: matchedUser.id,
-                    name: matchedUser.firstName || matchedUser.lastName
-                      ? `${matchedUser.firstName || ''} ${matchedUser.lastName || ''}`.trim()
-                      : null,
-                  },
-                })
-              } catch (syncError) {
-                console.error('[Login For Other] Error syncing user to database:', syncError)
-              }
-            }
-
-            console.log('[Login For Other] ===== END findUserByEmail - USER FOUND (manual search) =====')
-            return {
-              id: matchedUser.id,
-              email: userEmail,
-              clerkId: matchedUser.id,
-              firstName: matchedUser.firstName,
-              lastName: matchedUser.lastName,
-            }
-          } else {
-            console.log('[Login For Other] No matching user found in Clerk database')
-          }
-        } else {
-          console.log('[Login For Other] No users retrieved from Clerk database')
-        }
-      } catch (manualSearchError) {
-        console.error('[Login For Other] Error in manual search:', manualSearchError)
-      }
-
-      console.log('[Login For Other] User not found in Clerk for email:', normalizedEmail)
-      console.log('[Login For Other] ===== END findUserByEmail - USER NOT FOUND =====')
-      return null
-    } catch (clerkError) {
-      console.error('[Login For Other] ===== ERROR in Clerk search =====')
-      console.error('[Login For Other] Error searching Clerk:', clerkError)
-      console.error('[Login For Other] Error type:', clerkError?.constructor?.name || typeof clerkError)
-      console.error('[Login For Other] Error message:', clerkError?.message)
-      console.error('[Login For Other] Error stack:', clerkError?.stack)
-
-      // Check if Clerk client is properly initialized
-      try {
-        const clerkCheck = clerk
-        console.log('[Login For Other] Clerk client check:', {
-          isDefined: typeof clerkCheck !== 'undefined',
-          hasUsers: typeof clerkCheck?.users !== 'undefined',
-          hasGetUserList: typeof clerkCheck?.users?.getUserList === 'function',
-        })
-      } catch (checkError) {
-        console.error('[Login For Other] Error checking Clerk client:', checkError)
-      }
-
-      console.log('[Login For Other] ===== END findUserByEmail - ERROR =====')
-      return null
-    }
-  } catch (error) {
-    console.error('[Login For Other] ===== FATAL ERROR in findUserByEmail =====')
-    console.error('[Login For Other] Error finding user:', error)
-    console.error('[Login For Other] Error type:', error?.constructor?.name || typeof error)
-    console.error('[Login For Other] Error message:', error?.message)
-    console.error('[Login For Other] Error stack:', error?.stack)
-    console.log('[Login For Other] ===== END findUserByEmail - FATAL ERROR =====')
-    return null
-  }
-}
-
-/**
- * GET /api/login-for-other/get-otp/:email
- * Get the latest OTP for an email (for testing - remove in production)
- */
-router.get('/get-otp/:email', async (req, res) => {
-  try {
-    const { email } = req.params
-    const normalizedEmail = email.toLowerCase().trim()
-
-    // Get the latest unverified OTP for this email
-    const otpRecord = await prisma.otpCode.findFirst({
-      where: {
-        email: normalizedEmail,
-        verified: false,
-        expiresAt: {
-          gt: new Date(), // Not expired
-        },
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    })
-
-    if (!otpRecord) {
-      return res.status(404).json({
-        success: false,
-        message: 'No active OTP found for this email',
-      })
-    }
-
-    res.json({
-      success: true,
-      email: normalizedEmail,
-      otp: otpRecord.otp,
-      expiresAt: otpRecord.expiresAt,
-      createdAt: otpRecord.createdAt,
-      warning: '⚠️ This endpoint is for testing only. Remove in production!',
-    })
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: 'Internal server error',
-      details: error.message,
-    })
-  }
-})
-
-/**
- * GET /api/login-for-other/test-clerk/:userId
- * Test endpoint to search for a specific user by Clerk User ID
- */
-router.get('/test-clerk/:userId', async (req, res) => {
-  try {
-    const { userId } = req.params
-    const debug = {
-      userId: userId,
-      clerkAvailable: false,
-      userFound: false,
-      userData: null,
-      error: null,
-    }
-
-    try {
-      if (!clerk || !clerk.users) {
-        debug.error = 'Clerk client not initialized'
-        return res.status(500).json({ success: false, debug })
-      }
-
-      debug.clerkAvailable = true
-
-      // Try to get user by ID
-      try {
-        const user = await clerk.users.getUser(userId)
-        debug.userFound = !!user
-        if (user) {
-          debug.userData = {
-            id: user.id,
-            firstName: user.firstName,
-            lastName: user.lastName,
-            emails: user.emailAddresses?.map(e => e.emailAddress) || [],
-            primaryEmail: user.emailAddresses?.[0]?.emailAddress || null,
-            createdAt: user.createdAt,
-            updatedAt: user.updatedAt,
-          }
-        }
-        res.json({ success: true, debug })
-      } catch (getUserError) {
-        debug.error = {
-          message: getUserError?.message,
-          type: getUserError?.constructor?.name,
-          statusCode: getUserError?.statusCode,
-        }
-        res.status(404).json({ success: false, debug })
-      }
-    } catch (clerkError) {
-      debug.error = {
-        message: clerkError?.message,
-        type: clerkError?.constructor?.name,
-      }
-      res.status(500).json({ success: false, debug })
-    }
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: 'Internal server error',
-      details: error.message
-    })
-  }
-})
-
-/**
- * GET /api/login-for-other/test-clerk
- * Test endpoint to verify Clerk connection and list all users
- */
-router.get('/test-clerk', async (req, res) => {
-  try {
-    const debug = {
-      clerkAvailable: false,
-      clerkError: null,
-      usersFound: 0,
-      sampleUsers: [],
-      allEmails: [],
-    }
-
-    try {
-      // Check if Clerk client is available
-      if (!clerk || !clerk.users) {
-        debug.clerkError = 'Clerk client not initialized'
-        return res.status(500).json({ success: false, debug })
-      }
-
-      debug.clerkAvailable = true
-
-      // Check Clerk environment
-      debug.clerkEnv = {
-        hasSecretKey: !!process.env.CLERK_SECRET_KEY,
-        secretKeyPrefix: process.env.CLERK_SECRET_KEY ? process.env.CLERK_SECRET_KEY.substring(0, 10) + '...' : 'MISSING',
-        secretKeyType: process.env.CLERK_SECRET_KEY ? (process.env.CLERK_SECRET_KEY.startsWith('sk_test_') ? 'TEST' : process.env.CLERK_SECRET_KEY.startsWith('sk_live_') ? 'LIVE' : 'UNKNOWN') : 'NONE',
-      }
-
-      // Get all users with detailed error handling
-      let usersResponse = null
-      try {
-        usersResponse = await clerk.users.getUserList({ limit: 100 })
-
-        // Clerk SDK v4+ returns an array directly, not { data: [...] }
-        // Normalize to consistent structure
-        let users = null
-        if (Array.isArray(usersResponse)) {
-          // Response is array directly
-          users = { data: usersResponse }
-        } else if (usersResponse?.data && Array.isArray(usersResponse.data)) {
-          // Response has data property
-          users = usersResponse
-        } else if (usersResponse?.users && Array.isArray(usersResponse.users)) {
-          // Response has users property
-          users = { data: usersResponse.users }
-        } else {
-          // Unknown structure
-          users = { data: [] }
-        }
-
-        debug.apiCall = {
-          success: true,
-          responseType: typeof usersResponse,
-          isArray: Array.isArray(usersResponse),
-          normalizedUsersCount: users?.data?.length || 0,
-        }
-
-        // Store normalized users for processing
-        usersResponse = users
-      } catch (apiError) {
-        debug.apiCall = {
-          success: false,
-          error: apiError.message,
-          errorType: apiError.constructor.name,
-          statusCode: apiError.statusCode,
-          statusText: apiError.statusText,
-          stack: apiError.stack?.substring(0, 500),
-        }
-        throw apiError
-      }
-
-      debug.usersFound = usersResponse?.data?.length || 0
-
-      if (usersResponse?.data && usersResponse.data.length > 0) {
-        // Extract all emails - need to fetch full user details to get emailAddresses
-        for (const user of usersResponse.data.slice(0, 10)) {
-          try {
-            // Get full user details to access emailAddresses
-            const fullUser = await clerk.users.getUser(user.id)
-            if (fullUser.emailAddresses && fullUser.emailAddresses.length > 0) {
-              fullUser.emailAddresses.forEach(emailObj => {
-                if (emailObj?.emailAddress) {
-                  debug.allEmails.push(emailObj.emailAddress.toLowerCase().trim())
-                }
-              })
-            }
-
-            // Add to sample users
-            if (debug.sampleUsers.length < 5) {
-              debug.sampleUsers.push({
-                id: fullUser.id,
-                emails: fullUser.emailAddresses?.map(e => e.emailAddress) || [],
-                firstName: fullUser.firstName,
-                lastName: fullUser.lastName,
-              })
-            }
-          } catch (userError) {
-            // Skip if we can't fetch user details
-            console.error(`Error fetching user ${user.id}:`, userError.message)
-          }
-        }
-      } else {
-        debug.warning = 'Clerk API call succeeded but returned no users. This might mean: 1) The CLERK_SECRET_KEY is for a different Clerk instance, 2) There are no users in this instance, 3) The API key lacks permissions.'
-      }
-
-      res.json({ success: true, debug })
-    } catch (clerkError) {
-      debug.clerkError = {
-        message: clerkError?.message,
-        type: clerkError?.constructor?.name,
-      }
-      res.status(500).json({ success: false, debug })
-    }
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: 'Internal server error',
-      details: error.message
-    })
-  }
-})
-
-/**
  * POST /api/login-for-other/verify-credentials
- * Verify email exists (password not required for "login for someone else" flow)
+ * Is there an account with this email that can be shared?
  */
 router.post('/verify-credentials', async (req, res) => {
-  const debug = {
-    emailReceived: null,
-    emailNormalized: null,
-    dbUserFound: false,
-    clerkApiCalled: false,
-    clerkResponse: null,
-    clerkError: null,
-    manualSearchResults: null,
-    finalResult: null,
-  }
-
   try {
     const { email } = req.body
-
-    if (!email) {
-      return res.status(400).json({
-        error: 'Email is required',
-        debug
-      })
-    }
-
-    debug.emailReceived = email
-
-    // Normalize email
-    const normalizedEmail = email.toLowerCase().trim()
-    debug.emailNormalized = normalizedEmail
-
-    // Check database first
-    try {
-      const dbUser = await prisma.user.findUnique({
-        where: { email: normalizedEmail },
-      })
-      debug.dbUserFound = !!dbUser
-    } catch (dbError) {
-      debug.dbError = dbError.message
-    }
-
-    // Try Clerk API - get all users and search manually
-    // Note: emailAddress filter may not work in Clerk SDK v4+, so we'll search manually
-    let users = null
-    try {
-      debug.clerkApiCalled = true
-
-      // Get all users (Clerk SDK v4+ returns array directly)
-      const allUsersResponse = await clerk.users.getUserList({ limit: 500 })
-
-      // Normalize response - Clerk returns array directly
-      let allUsers = null
-      if (Array.isArray(allUsersResponse)) {
-        allUsers = allUsersResponse
-      } else if (allUsersResponse?.data && Array.isArray(allUsersResponse.data)) {
-        allUsers = allUsersResponse.data
-      } else {
-        allUsers = []
-      }
-
-      debug.manualSearchResults = {
-        totalRetrieved: allUsers.length,
-        emailsChecked: [],
-      }
-
-      // Search through users by fetching full details and checking emails
-      let matchedUser = null
-      for (const user of allUsers.slice(0, 100)) { // Limit to first 100 to avoid too many API calls
-        try {
-          // Get full user details to access emailAddresses
-          const fullUser = await clerk.users.getUser(user.id)
-
-          if (fullUser.emailAddresses && fullUser.emailAddresses.length > 0) {
-            // Check each email address
-            for (const emailObj of fullUser.emailAddresses) {
-              const emailAddr = emailObj?.emailAddress?.toLowerCase()?.trim()
-
-              if (debug.manualSearchResults.emailsChecked.length < 10) {
-                debug.manualSearchResults.emailsChecked.push(emailAddr)
-              }
-
-              if (emailAddr === normalizedEmail) {
-                matchedUser = fullUser
-                debug.manualSearchResults.matchFound = true
-                debug.manualSearchResults.matchedEmail = emailObj.emailAddress
-                break
-              }
-            }
-          }
-
-          if (matchedUser) break
-        } catch (userError) {
-          // Skip if we can't fetch user details
-          continue
-        }
-      }
-
-      if (matchedUser) {
-        users = { data: [matchedUser] }
-      } else {
-        debug.manualSearchResults.matchFound = false
-      }
-    } catch (clerkError) {
-      debug.clerkError = {
-        message: clerkError?.message,
-        type: clerkError?.constructor?.name,
-      }
-    }
-
-    // Check if user was found in Clerk
-    if (users && users.data && users.data.length > 0) {
-      const clerkUser = users.data[0]
-      const userEmail = clerkUser.emailAddresses?.[0]?.emailAddress || normalizedEmail
-
-      // CRITICAL: Check if this user exists in our database
-      // Only 'SELF' users can be viewed by 'OTHER' users
-      // For now, we'll use a simple query that works even if userType column doesn't exist yet
-      let selfUser = null
-      try {
-        // Simple query - doesn't reference userType to avoid schema errors
-        selfUser = await prisma.user.findUnique({
-          where: { email: normalizedEmail },
-        })
-
-        // If user exists, check userType (only if column exists)
-        if (selfUser) {
-          // Try to read userType - if column doesn't exist, it will be undefined
-          const userType = selfUser.userType
-
-          // If userType exists and is 'OTHER', reject (only SELF users can be viewed)
-          if (userType === 'OTHER') {
-            debug.finalResult = 'USER_IS_OTHER_TYPE'
-            return res.status(400).json({
-              success: false,
-              error: 'This account is a viewer account. Only "Login for Yourself" accounts can be viewed.',
-              debug,
-            })
-          }
-
-          // STRICT: Only explicitly typed SELF accounts can be viewed
-          // Reject null userType and OTHER accounts
-          if (!userType || userType === 'OTHER') {
-            const errorMsg = !userType
-              ? 'Account type not set. Only verified SELF accounts can be viewed.'
-              : 'This is a viewer account. Only SELF accounts can be viewed.'
-            debug.finalResult = 'INVALID_USER_TYPE'
-            return res.status(400).json({
-              success: false,
-              error: errorMsg,
-              debug,
-            })
-          }
-        }
-      } catch (dbError) {
-        console.error('[Login For Other] Database query error:', dbError)
-        debug.dbError = {
-          message: dbError.message,
-          type: dbError.constructor?.name,
-        }
-        // Continue to check if user was found
-      }
-
-      debug.selfUserCheck = {
-        found: !!selfUser,
-        userId: selfUser?.id,
-        userType: selfUser?.userType,
-      }
-
-      if (!selfUser) {
-        // User exists in Clerk but not in our database as 'SELF' user
-        // This means they haven't created a "Login for Yourself" account yet
-        debug.finalResult = 'USER_NOT_SELF_USER'
-        return res.status(404).json({
-          success: false,
-          error: 'No account found with this email address. The person must create an account first using "Login for Yourself".',
-          debug,
-        })
-      }
-
-
-      // User exists as 'SELF' - ready for OTP verification
-      debug.finalResult = 'SELF_USER_FOUND'
-      return res.json({
-        success: true,
-        message: 'User found and ready for verification',
-        email: normalizedEmail,
-        userId: selfUser.id,
-        clerkId: clerkUser.id,
-        debug,
-      })
-    }
-
-    // User not found in Clerk
-    debug.finalResult = 'USER_NOT_FOUND_IN_CLERK'
-    return res.status(404).json({
-      success: false,
-      error: 'No account found with this email address. The person must create an account first using "Login for Yourself".',
-      debug,
-    })
-  } catch (error) {
-    debug.finalResult = 'ERROR'
-    debug.error = {
-      message: error?.message,
-      type: error?.constructor?.name,
-      stack: error?.stack,
-    }
-    return res.status(500).json({
-      success: false,
-      error: 'Internal server error',
-      details: error.message,
-      debug,
-    })
-  }
-})
-
-/**
- * POST /api/login-for-other/check-email
- * Check if email exists in the system
- */
-router.post('/check-email', async (req, res) => {
-  try {
-    const { email } = req.body
-
     if (!email) {
       return res.status(400).json({ error: 'Email is required' })
     }
 
-    // Check if user exists in Supabase Auth
-    const user = await findUserByEmail(email)
+    const normalizedEmail = String(email).toLowerCase().trim()
+    const selfUser = await prisma.user.findUnique({ where: { email: normalizedEmail } })
 
-    if (!user) {
+    if (!selfUser || selfUser.userType !== 'SELF') {
       return res.status(404).json({
-        error: 'No account found with this email address. Please make sure the person has created an account first.',
+        success: false,
+        error: 'No account found with this email address. The person must create an account first using "Login for Yourself".',
       })
     }
 
-    // Return success - email exists
-    res.json({
-      success: true,
-      message: 'Account found. OTP will be sent to this email address.',
-      email: email.toLowerCase(),
-    })
+    return res.json({ success: true, email: normalizedEmail })
   } catch (error) {
-    console.error('[Login For Other] Check email error:', error)
-    res.status(500).json({ error: 'Internal server error', details: error.message })
+    console.error('[Login For Other] Verify credentials error:', error)
+    return res.status(500).json({ error: 'Internal server error' })
   }
 })
 
@@ -1042,12 +425,26 @@ router.post('/send-otp', async (req, res) => {
     const otp = generateOTP()
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000) // 10 minutes from now
 
-    // Delete any existing unverified OTPs for this email
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
     await prisma.otpCode.deleteMany({
-      where: {
-        email: email.toLowerCase(),
-        verified: false,
-      },
+      where: { email: normalizedEmail, createdAt: { lt: hourAgo } },
+    })
+
+    const recent = await prisma.otpCode.findMany({
+      where: { email: normalizedEmail },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    })
+    if (recent.length >= OTP_MAX_PER_HOUR) {
+      return res.status(429).json({ error: 'Too many codes requested. Please try again in an hour.' })
+    }
+    if (recent[0] && Date.now() - recent[0].createdAt.getTime() < OTP_RESEND_WAIT_MS) {
+      return res.status(429).json({ error: 'Please wait a minute before asking for another code.' })
+    }
+
+    await prisma.otpCode.updateMany({
+      where: { email: normalizedEmail, verified: false },
+      data: { expiresAt: new Date() },
     })
 
     // Store OTP in database - linked to the SELF user
@@ -1076,7 +473,7 @@ router.post('/send-otp', async (req, res) => {
     })
   } catch (error) {
     console.error('[Login For Other] Send OTP error:', error)
-    res.status(500).json({ error: 'Internal server error', details: error.message })
+    res.status(500).json({ error: 'Internal server error' })
   }
 })
 
@@ -1088,14 +485,8 @@ router.post('/verify-otp', async (req, res) => {
   try {
     const { email, otp } = req.body
 
-    console.log('[Login For Other] Verify OTP request:', { email, otp, otpLength: otp?.length })
-
     if (!email || !otp) {
-      console.log('[Login For Other] Missing email or OTP:', { hasEmail: !!email, hasOtp: !!otp })
-      return res.status(400).json({
-        error: 'Email and OTP are required',
-        debug: { hasEmail: !!email, hasOtp: !!otp }
-      })
+      return res.status(400).json({ error: 'Email and OTP are required' })
     }
 
     const normalizedEmail = email.toLowerCase().trim()
@@ -1115,49 +506,32 @@ router.post('/verify-otp', async (req, res) => {
       },
     })
 
-    console.log('[Login For Other] OTP record found:', {
-      found: !!otpData,
-      otpId: otpData?.id,
-      otpExpired: otpData ? new Date() > otpData.expiresAt : null,
-      otpMatches: otpData ? otpData.otp === otp : null,
-    })
-
     if (!otpData) {
-      console.log('[Login For Other] No OTP record found for email:', normalizedEmail)
-      return res.status(400).json({
-        error: 'Invalid or expired OTP. Please request a new one.',
-        debug: { email: normalizedEmail }
-      })
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' })
     }
 
     // Check if OTP has expired
     if (new Date() > otpData.expiresAt) {
-      await prisma.otpCode.delete({
-        where: { id: otpData.id },
-      })
-      return res.status(400).json({
-        error: 'OTP has expired. Please request a new one.',
-      })
+      return res.status(400).json({ error: 'OTP has expired. Please request a new one.' })
     }
 
-    // Check if OTP matches
-    console.log('[Login For Other] Comparing OTPs:', {
-      storedOtp: otpData.otp,
-      providedOtp: otp,
-      match: otpData.otp === otp,
-      storedType: typeof otpData.otp,
-      providedType: typeof otp,
+    // While a code is unverified, tempToken holds the number of guesses used.
+    const attempts = Number(otpData.tempToken?.split(':')[1] || 0)
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      return res.status(429).json({ error: 'Too many wrong attempts. Please request a new code.' })
+    }
+
+    // Claim this guess before comparing, so parallel requests cannot share it.
+    const claimed = await prisma.otpCode.updateMany({
+      where: { id: otpData.id, tempToken: otpData.tempToken },
+      data: { tempToken: `attempts:${attempts + 1}` },
     })
+    if (claimed.count !== 1) {
+      return res.status(429).json({ error: 'Please try that code again.' })
+    }
 
     if (otpData.otp !== otp) {
-      console.log('[Login For Other] OTP mismatch')
-      return res.status(400).json({
-        error: 'Invalid OTP code. Please try again.',
-        debug: {
-          storedOtpLength: otpData.otp?.length,
-          providedOtpLength: otp?.length,
-        }
-      })
+      return res.status(400).json({ error: 'Invalid OTP code. Please try again.' })
     }
 
     // Get the SELF user (the person whose data will be viewed)
@@ -1224,7 +598,6 @@ router.post('/verify-otp', async (req, res) => {
       selfUser: {
         id: selfUser.id,
         email: selfUser.email,
-        clerkId: selfUser.clerkId,
         name: selfUser.name,
       },
       tempToken, // Frontend will use this in complete-login to create OTHER user
@@ -1232,7 +605,7 @@ router.post('/verify-otp', async (req, res) => {
     })
   } catch (error) {
     console.error('[Login For Other] Verify OTP error:', error)
-    res.status(500).json({ error: 'Internal server error', details: error.message })
+    res.status(500).json({ error: 'Internal server error' })
   }
 })
 
@@ -1242,8 +615,7 @@ router.post('/verify-otp', async (req, res) => {
  */
 router.post('/complete-login', async (req, res) => {
   try {
-    const { email, tempToken, viewerIdentifier } = req.body
-    // viewerIdentifier: optional identifier for the viewer (e.g., device ID, session ID, or viewer's email)
+    const { email, tempToken } = req.body
 
     if (!email || !tempToken) {
       return res.status(400).json({ error: 'Email and token are required' })
@@ -1289,32 +661,7 @@ router.post('/complete-login', async (req, res) => {
       return res.status(400).json({ error: errorMsg })
     }
 
-    // Extract viewer's Clerk ID from authorization header
-    let viewerClerkId = null
-    try {
-      const authHeader = req.headers.authorization
-      console.log('[Login For Other] Authorization header present:', !!authHeader)
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        const token = authHeader.substring(7)
-        const decoded = jwt.decode(token, { complete: true })
-        console.log('[Login For Other] JWT decoded:', {
-          hasPayload: !!decoded?.payload,
-          hasSub: !!decoded?.payload?.sub,
-          sub: decoded?.payload?.sub,
-        })
-        if (decoded && decoded.payload && decoded.payload.sub) {
-          viewerClerkId = decoded.payload.sub
-          console.log('[Login For Other] Extracted viewer Clerk ID:', viewerClerkId)
-        } else {
-          console.warn('[Login For Other] JWT token does not contain sub claim')
-        }
-      } else {
-        console.warn('[Login For Other] No authorization header or invalid format')
-      }
-    } catch (error) {
-      console.error('[Login For Other] Error extracting viewer Clerk ID:', error)
-      console.error('[Login For Other] Error details:', error.message, error.stack)
-    }
+    const viewerClerkId = req.user.clerkId
 
     // STRICT ENFORCEMENT: Check if viewer Clerk ID already has ANY account
     let otherUser = null
@@ -1360,40 +707,14 @@ router.post('/complete-login', async (req, res) => {
     }
 
     if (!otherUser) {
-      // No record with matching clerkId exists. Create a dedicated OTHER record.
-      let viewerEmail = viewerIdentifier
-        ? `${normalizedEmail}.viewer.${viewerIdentifier}`.toLowerCase()
-        : `${normalizedEmail}.viewer.${Date.now()}`.toLowerCase()
-      let viewerName = `Viewer for ${selfUser.email}`
-
-      if (viewerClerkId) {
-        try {
-          const viewerClerkUser = await clerk.users.getUser(viewerClerkId)
-          const clerkPrimaryEmail = viewerClerkUser?.emailAddresses?.[0]?.emailAddress?.toLowerCase()
-          if (clerkPrimaryEmail) {
-            viewerEmail = clerkPrimaryEmail
-          }
-          if (viewerClerkUser?.firstName || viewerClerkUser?.lastName) {
-            viewerName = `${viewerClerkUser.firstName || ''} ${viewerClerkUser.lastName || ''}`.trim() || viewerName
-          }
-        } catch (viewerFetchError) {
-          console.warn('[Login For Other] Unable to fetch viewer details from Clerk:', viewerFetchError?.message)
-        }
-      }
-
-      console.log('[Login For Other] Creating viewer account', {
-        email: viewerEmail,
-        clerkId: viewerClerkId || null,
-        viewedUserId: selfUser.id,
-      })
-
+      const fullName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim()
       otherUser = await prisma.user.create({
         data: {
-          email: viewerEmail,
-          clerkId: viewerClerkId || null,
+          email: req.user.email.toLowerCase(),
+          clerkId: viewerClerkId,
           userType: 'OTHER',
           viewedUserId: selfUser.id,
-          name: viewerName,
+          name: fullName || `Viewer for ${selfUser.email}`,
         },
       })
     }
@@ -1427,7 +748,6 @@ router.post('/complete-login', async (req, res) => {
         userType: 'OTHER',
         viewedUserId: selfUser.id,
         viewedUserEmail: selfUser.email,
-        clerkId: otherUser.clerkId, // Include clerkId in response for debugging
       },
       selfUser: {
         id: selfUser.id,
@@ -1437,7 +757,7 @@ router.post('/complete-login', async (req, res) => {
     })
   } catch (error) {
     console.error('[Login For Other] Complete login error:', error)
-    res.status(500).json({ error: 'Internal server error', details: error.message })
+    res.status(500).json({ error: 'Internal server error' })
   }
 })
 

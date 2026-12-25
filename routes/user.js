@@ -1,161 +1,10 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
-import jwt from 'jsonwebtoken'
+
+import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
 
 const router = express.Router()
-
-/**
- * Middleware to verify Clerk JWT token
- */
-async function verifyClerkAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing or invalid authorization header' })
-    }
-
-    const token = authHeader.substring(7)
-
-    if (!token) {
-      return res.status(401).json({ error: 'Missing token' })
-    }
-
-    // Try to get user from token first (decode JWT to get user ID)
-    try {
-      // Try decoding with complete first
-      let decoded = jwt.decode(token, { complete: true })
-      let userId = null
-      
-      if (decoded && decoded.payload && decoded.payload.sub) {
-        userId = decoded.payload.sub
-      } else if (decoded && decoded.sub) {
-        // Sometimes the payload is directly on decoded
-        userId = decoded.sub
-      } else {
-        // Try decoding without complete
-        decoded = jwt.decode(token)
-        if (decoded && decoded.sub) {
-          userId = decoded.sub
-        }
-      }
-      
-      if (userId) {
-        console.log('[Auth] Found user ID in token:', userId)
-        try {
-          const clerkUser = await clerk.users.getUser(userId)
-          
-          req.user = {
-            id: clerkUser.id,
-            email: clerkUser.emailAddresses[0]?.emailAddress,
-            firstName: clerkUser.firstName,
-            lastName: clerkUser.lastName,
-            clerkId: clerkUser.id,
-          }
-          console.log('[Auth] Successfully authenticated user:', req.user.email)
-          return next()
-        } catch (userError) {
-          console.error('[Auth] Error getting user from Clerk:', userError.message)
-          // Continue to fallback methods
-        }
-      } else {
-        console.log('[Auth] Could not extract user ID from token')
-      }
-    } catch (tokenError) {
-      console.log('[Auth] Token decode failed, trying alternative method:', tokenError.message)
-    }
-
-    // Fallback: Try to get user from request body or query params (email or clerkId)
-    const { clerkId, email } = { ...req.body, ...req.query }
-
-    console.log('[Auth] Fallback authentication attempt:', { 
-      hasClerkId: !!clerkId, 
-      clerkId: clerkId ? clerkId.substring(0, 20) + '...' : null,
-      hasEmail: !!email,
-      email: email ? email.substring(0, 20) + '...' : null,
-      bodyKeys: Object.keys(req.body || {}),
-      queryKeys: Object.keys(req.query || {}),
-    })
-
-    if (clerkId) {
-      try {
-        console.log('[Auth] Attempting to get user from Clerk with clerkId:', clerkId.substring(0, 20) + '...')
-        const clerkUser = await clerk.users.getUser(clerkId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          firstName: clerkUser.firstName,
-          lastName: clerkUser.lastName,
-          clerkId: clerkUser.id,
-        }
-        console.log('[Auth] Successfully authenticated user via clerkId:', req.user.email)
-        return next()
-      } catch (error) {
-        console.error('[Auth] Error getting user by clerkId:', error)
-        console.error('[Auth] Error details:', {
-          message: error?.message,
-          status: error?.status,
-          statusCode: error?.statusCode,
-          errors: error?.errors,
-        })
-        // If Clerk API fails but we have clerkId and email, create user object directly
-        // This is a workaround for when Clerk API is not accessible
-        if (email) {
-          console.log('[Auth] Clerk API failed, using clerkId and email directly as fallback')
-          req.user = {
-            id: clerkId,
-            email: email,
-            firstName: null,
-            lastName: null,
-            clerkId: clerkId,
-          }
-          console.log('[Auth] Created user object from clerkId/email:', req.user.email)
-          return next()
-        }
-      }
-    }
-
-    if (email) {
-      try {
-        // Find user by email
-        const users = await clerk.users.getUserList({ limit: 500 })
-        const userArray = Array.isArray(users) ? users : (users.data || [])
-        for (const user of userArray.slice(0, 100)) { // Limit to first 100
-          try {
-            const fullUser = await clerk.users.getUser(user.id)
-            if (fullUser.emailAddresses?.some(e => e.emailAddress === email)) {
-              req.user = {
-                id: fullUser.id,
-                email: fullUser.emailAddresses[0]?.emailAddress,
-                firstName: fullUser.firstName,
-                lastName: fullUser.lastName,
-                clerkId: fullUser.id,
-              }
-              return next()
-            }
-          } catch (userError) {
-            continue
-          }
-        }
-      } catch (error) {
-        console.error('[Auth] Error finding user by email:', error)
-      }
-    }
-
-    // If all methods failed, log the token for debugging (first 50 chars only)
-    console.error('[Auth] All authentication methods failed. Token preview:', token.substring(0, 50) + '...')
-    
-    return res.status(401).json({ 
-      error: 'Authentication failed', 
-      details: 'Could not verify user identity. Please ensure you are logged in.',
-      debug: 'Token received but could not decode or find user. Check backend logs for details.',
-    })
-  } catch (error) {
-    console.error('[Auth] Error verifying Clerk token:', error)
-    return res.status(401).json({ error: 'Authentication failed', details: error.message })
-  }
-}
 
 // All routes require authentication
 router.use(verifyClerkAuth)
@@ -417,7 +266,7 @@ router.get('/', async (req, res) => {
  */
 router.patch('/', async (req, res) => {
   try {
-    const { name, email } = req.body
+    const { name } = req.body
 
     // Find user in database by Clerk ID
     let dbUser = await prisma.user.findFirst({
@@ -453,9 +302,6 @@ router.patch('/', async (req, res) => {
       where: { id: dbUser.id },
       data: {
         ...(name !== undefined && { name }),
-        // Note: email should typically not be updated via this endpoint
-        // as it's tied to Supabase Auth. But we'll allow it if needed.
-        ...(email !== undefined && email !== dbUser.email && { email }),
       },
       include: {
         settings: true,
@@ -526,40 +372,6 @@ router.get('/settings', async (req, res) => {
       }
     }
 
-    // Additional fallback: Check for OTHER users with NULL clerk_id
-    if (!dbUser) {
-      console.log('[User Settings] Checking for OTHER users with NULL clerk_id')
-      const otherUsersWithNullClerkId = await prisma.user.findMany({
-        where: {
-          userType: 'OTHER',
-          clerkId: null,
-          email: {
-            contains: '.viewer.',
-          },
-        },
-        include: {
-          settings: true,
-          viewedUser: {
-            include: {
-              settings: true,
-            },
-          },
-        },
-        orderBy: {
-          createdAt: 'desc',
-        },
-        take: 1,
-      })
-
-      if (otherUsersWithNullClerkId.length > 0) {
-        dbUser = otherUsersWithNullClerkId[0]
-        console.log('[User Settings] Found OTHER user with NULL clerk_id:', {
-          otherUserId: dbUser.id,
-          viewedUserId: dbUser.viewedUserId,
-        })
-      }
-    }
-    
     // If no OTHER user found, check for SELF user
     if (!dbUser) {
       dbUser = await prisma.user.findFirst({

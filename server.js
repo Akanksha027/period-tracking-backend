@@ -1,7 +1,6 @@
 import express from 'express'
 import cors from 'cors'
 import dotenv from 'dotenv'
-import authRoutes from './routes/auth.js'
 import userRoutes from './routes/user.js'
 import loginForOtherRoutes from './routes/login-for-other.js'
 import periodsRoutes from './routes/periods.js'
@@ -47,20 +46,12 @@ app.get('/', (req, res) => {
     timestamp: new Date().toISOString(),
     endpoints: {
       health: '/health',
-      auth: {
-        signup: 'POST /api/auth/signup',
-        login: 'POST /api/auth/login',
-        refresh: 'POST /api/auth/refresh',
-        logout: 'POST /api/auth/logout',
-        me: 'GET /api/auth/me',
-      },
       user: {
         get: 'GET /api/user',
         update: 'PATCH /api/user',
       },
       loginForOther: {
         verifyCredentials: 'POST /api/login-for-other/verify-credentials',
-        checkEmail: 'POST /api/login-for-other/check-email',
         sendOtp: 'POST /api/login-for-other/send-otp',
         verifyOtp: 'POST /api/login-for-other/verify-otp',
         completeLogin: 'POST /api/login-for-other/complete-login',
@@ -71,7 +62,6 @@ app.get('/', (req, res) => {
       reminders: {
         generate: 'POST /api/reminders/generate',
         status: 'GET /api/reminders/status',
-        test: 'GET /api/reminders/test?email=your-email@example.com',
       },
       notifications: {
         register: 'POST /api/notifications/register-token',
@@ -87,7 +77,6 @@ app.get('/health', (req, res) => {
 })
 
 // API Routes
-app.use('/api/auth', authRoutes)
 app.use('/api/user', userRoutes)
 app.use('/api/login-for-other', loginForOtherRoutes)
 app.use('/api/periods', periodsRoutes)
@@ -122,15 +111,9 @@ if (process.env.VERCEL !== '1' && !process.env.VERCEL_ENV) {
   app.listen(PORT, () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`)
     console.log(`📝 API endpoints:`)
-    console.log(`   POST   /api/auth/signup`)
-    console.log(`   POST   /api/auth/login`)
-    console.log(`   POST   /api/auth/refresh`)
-    console.log(`   POST   /api/auth/logout`)
-    console.log(`   GET    /api/auth/me`)
     console.log(`   GET    /api/user`)
     console.log(`   PATCH  /api/user`)
     console.log(`   POST   /api/login-for-other/verify-credentials`)
-    console.log(`   POST   /api/login-for-other/check-email`)
     console.log(`   POST   /api/login-for-other/send-otp`)
     console.log(`   POST   /api/login-for-other/verify-otp`)
     console.log(`   POST   /api/login-for-other/complete-login`)

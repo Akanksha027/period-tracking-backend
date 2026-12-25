@@ -1,40 +1,11 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
-import jwt from 'jsonwebtoken'
 import axios from 'axios'
 import prisma from '../lib/prisma.js'
 
+import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
+
 const router = express.Router()
-
-// Middleware to verify Clerk JWT token
-async function verifyClerkAuth(req, res, next) {
-    try {
-        const authHeader = req.headers.authorization
-
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return res.status(401).json({ error: 'Missing or invalid authorization header' })
-        }
-
-        const token = authHeader.substring(7)
-
-        const decoded = jwt.decode(token, { complete: true })
-        let userId = decoded?.payload?.sub
-
-        if (userId) {
-            const clerkUser = await clerk.users.getUser(userId)
-            req.user = {
-                id: clerkUser.id,
-                email: clerkUser.emailAddresses[0]?.emailAddress,
-                clerkId: clerkUser.id,
-            }
-            return next()
-        }
-
-        return res.status(401).json({ error: 'Authentication failed' })
-    } catch (error) {
-        return res.status(401).json({ error: 'Authentication failed', details: error.message })
-    }
-}
 
 router.use(verifyClerkAuth)
 

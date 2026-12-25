@@ -1,77 +1,14 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
-import jwt from 'jsonwebtoken'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
+
+import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
-/**
- * Middleware to verify Clerk JWT token (same as periods.js)
- */
-async function verifyClerkAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing or invalid authorization header' })
-    }
-
-    const token = authHeader.substring(7)
-
-    if (!token) {
-      return res.status(401).json({ error: 'Missing token' })
-    }
-
-    try {
-      let decoded = jwt.decode(token, { complete: true })
-      let userId = null
-      
-      if (decoded && decoded.payload && decoded.payload.sub) {
-        userId = decoded.payload.sub
-      } else {
-        decoded = jwt.decode(token)
-        if (decoded && decoded.sub) {
-          userId = decoded.sub
-        }
-      }
-      
-      if (userId) {
-        const clerkUser = await clerk.users.getUser(userId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          clerkId: clerkUser.id,
-        }
-        return next()
-      }
-    } catch (tokenError) {
-      // Fallback
-    }
-
-    const { clerkId, email } = { ...req.body, ...req.query }
-
-    if (clerkId) {
-      try {
-        const clerkUser = await clerk.users.getUser(clerkId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          clerkId: clerkUser.id,
-        }
-        return next()
-      } catch (error) {
-        // Continue
-      }
-    }
-
-    return res.status(401).json({ error: 'Authentication failed' })
-  } catch (error) {
-    return res.status(401).json({ error: 'Authentication failed', details: error.message })
-  }
-}
-
 router.use(verifyClerkAuth)
+router.use(blockViewerWrites)
 
 async function getDbUserId(req) {
   // IMPORTANT: Check for OTHER users first (viewers take precedence)

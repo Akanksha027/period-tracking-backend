@@ -1,114 +1,15 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
-import jwt from 'jsonwebtoken'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
+
+import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
-/**
- * Middleware to verify Clerk JWT token (reused from user.js)
- */
-async function verifyClerkAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing or invalid authorization header' })
-    }
-
-    const token = authHeader.substring(7)
-
-    if (!token) {
-      return res.status(401).json({ error: 'Missing token' })
-    }
-
-    // Try to decode JWT token to get user ID
-    try {
-      let decoded = jwt.decode(token, { complete: true })
-      let userId = null
-      
-      if (decoded && decoded.payload && decoded.payload.sub) {
-        userId = decoded.payload.sub
-      } else {
-        decoded = jwt.decode(token)
-        if (decoded && decoded.sub) {
-          userId = decoded.sub
-        }
-      }
-      
-      if (userId) {
-        const clerkUser = await clerk.users.getUser(userId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          firstName: clerkUser.firstName,
-          lastName: clerkUser.lastName,
-          clerkId: clerkUser.id,
-        }
-        return next()
-      }
-    } catch (tokenError) {
-      console.log('[Periods Auth] Token decode failed, trying alternative method')
-    }
-
-    // Fallback: Try to get user from request body or query params
-    const { clerkId, email } = { ...req.body, ...req.query }
-
-    if (clerkId) {
-      try {
-        const clerkUser = await clerk.users.getUser(clerkId)
-        req.user = {
-          id: clerkUser.id,
-          email: clerkUser.emailAddresses[0]?.emailAddress,
-          firstName: clerkUser.firstName,
-          lastName: clerkUser.lastName,
-          clerkId: clerkUser.id,
-        }
-        return next()
-      } catch (error) {
-        console.error('[Periods Auth] Error getting user by clerkId:', error)
-      }
-    }
-
-    if (email) {
-      try {
-        const users = await clerk.users.getUserList({ limit: 500 })
-        const userArray = Array.isArray(users) ? users : (users.data || [])
-        for (const user of userArray.slice(0, 100)) {
-          try {
-            const fullUser = await clerk.users.getUser(user.id)
-            if (fullUser.emailAddresses?.some(e => e.emailAddress === email)) {
-              req.user = {
-                id: fullUser.id,
-                email: fullUser.emailAddresses[0]?.emailAddress,
-                firstName: fullUser.firstName,
-                lastName: fullUser.lastName,
-                clerkId: fullUser.id,
-              }
-              return next()
-            }
-          } catch (userError) {
-            continue
-          }
-        }
-      } catch (error) {
-        console.error('[Periods Auth] Error finding user by email:', error)
-      }
-    }
-
-    return res.status(401).json({ 
-      error: 'Authentication failed', 
-      details: 'Could not verify user identity. Please ensure you are logged in.',
-    })
-  } catch (error) {
-    console.error('[Periods Auth] Error verifying Clerk token:', error)
-    return res.status(401).json({ error: 'Authentication failed', details: error.message })
-  }
-}
-
 // All routes require authentication
 router.use(verifyClerkAuth)
+router.use(blockViewerWrites)
 
 /**
  * Helper function to get user's database ID

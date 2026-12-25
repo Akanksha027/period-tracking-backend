@@ -1,18 +1,13 @@
-/**
- * Vercel Cron Job endpoint for sending reminders
- * This runs every 3 hours automatically via Vercel Cron
- * Schedule: "0 */3 * * *" (every 3 hours)
- */
+// Vercel Cron endpoint for the daily reminders (schedule is in vercel.json).
+// Vercel sends "Authorization: Bearer <CRON_SECRET>" when CRON_SECRET is set.
 
 import sendRemindersToUsers from '../../jobs/sendReminders.js'
 
 export default async function handler(req, res) {
-  // Verify it's a cron request (Vercel adds this header)
-  // For now, we'll allow it without authentication for simplicity
-  // In production, you can add CRON_SECRET check:
-  // if (req.headers['authorization'] !== `Bearer ${process.env.CRON_SECRET}`) {
-  //   return res.status(401).json({ error: 'Unauthorized' })
-  // }
+  const secret = process.env.CRON_SECRET
+  if (!secret || req.headers.authorization !== `Bearer ${secret}`) {
+    return res.status(401).json({ error: 'Unauthorized' })
+  }
 
   try {
     console.log('[Cron Reminders] Starting cron job at', new Date().toISOString())
