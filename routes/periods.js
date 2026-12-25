@@ -94,8 +94,6 @@ async function recalculateUserAverages(userId) {
 
     let totalCycleDays = 0
     let cycleCount = 0
-    let totalPeriodDays = 0
-    let periodCount = 0
 
     // Calculate cycle lengths (days between consecutive start dates)
     for (let i = 0; i < periods.length - 1; i++) {
@@ -112,31 +110,12 @@ async function recalculateUserAverages(userId) {
       }
     }
 
-    // Calculate period lengths (days between end date and start date)
-    for (const period of periods) {
-      if (period.endDate) {
-        const start = new Date(period.startDate)
-        const end = new Date(period.endDate)
-        
-        const diffTime = Math.abs(end - start)
-        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1 - (period.excludedDays?.length || 0) // +1 because same day = 1 day length
-        
-        // Filter out unrealistic period lengths
-        if (diffDays >= 1 && diffDays <= 15) {
-          totalPeriodDays += diffDays
-          periodCount++
-        }
-      }
-    }
+    // Period length is the user's own setting and is never changed from what gets logged:
+    // one longer month must not stretch the periods that follow.
 
     const updates = {}
     if (cycleCount >= 3) {
       updates.averageCycleLength = Math.round(totalCycleDays / cycleCount)
-    }
-    
-    if (periodCount >= 3) { // Require at least 3 valid period lengths
-      updates.averagePeriodLength = Math.round(totalPeriodDays / periodCount)
-      updates.periodDuration = updates.averagePeriodLength
     }
 
     if (Object.keys(updates).length > 0) {
