@@ -84,6 +84,8 @@ model Period {
   startDate   DateTime  @map("start_date")
   endDate     DateTime? @map("end_date")
   flowLevel   String?   @map("flow_level") // light, medium, heavy
+  // Days inside the range with no bleeding, as YYYY-MM-DD in the user's own time zone
+  excludedDays String[] @default([]) @map("excluded_days")
   
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")

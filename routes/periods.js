@@ -119,7 +119,7 @@ async function recalculateUserAverages(userId) {
         const end = new Date(period.endDate)
         
         const diffTime = Math.abs(end - start)
-        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1 // +1 because same day = 1 day length
+        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1 - (period.excludedDays?.length || 0) // +1 because same day = 1 day length
         
         // Filter out unrealistic period lengths
         if (diffDays >= 1 && diffDays <= 15) {
@@ -185,6 +185,7 @@ router.get('/', async (req, res) => {
         startDate: p.startDate.toISOString(),
         endDate: p.endDate?.toISOString() || null,
         flowLevel: p.flowLevel,
+        excludedDays: p.excludedDays,
         createdAt: p.createdAt.toISOString(),
         updatedAt: p.updatedAt.toISOString(),
       })),
@@ -326,6 +327,7 @@ router.post('/', async (req, res) => {
         startDate: period.startDate.toISOString(),
         endDate: period.endDate?.toISOString() || null,
         flowLevel: period.flowLevel,
+        excludedDays: period.excludedDays,
         createdAt: period.createdAt.toISOString(),
         updatedAt: period.updatedAt.toISOString(),
       },
@@ -353,7 +355,7 @@ router.post('/', async (req, res) => {
 router.patch('/:id', async (req, res) => {
   try {
     const { id } = req.params
-    const { startDate, endDate, flowLevel } = req.body
+    const { startDate, endDate, flowLevel, excludedDays } = req.body
 
     const dbUserId = await getDbUserId(req)
 
@@ -373,6 +375,11 @@ router.patch('/:id', async (req, res) => {
     if (startDate !== undefined) updateData.startDate = new Date(startDate)
     if (endDate !== undefined) updateData.endDate = endDate ? new Date(endDate) : null
     if (flowLevel !== undefined) updateData.flowLevel = flowLevel
+    if (excludedDays !== undefined) {
+      const valid = Array.isArray(excludedDays) && excludedDays.length <= 15 && excludedDays.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      if (!valid) return res.status(400).json({ error: 'excludedDays must be a list of dates' })
+      updateData.excludedDays = excludedDays
+    }
 
     const period = await prisma.period.update({
       where: { id },
@@ -403,6 +410,7 @@ router.patch('/:id', async (req, res) => {
         startDate: period.startDate.toISOString(),
         endDate: period.endDate?.toISOString() || null,
         flowLevel: period.flowLevel,
+        excludedDays: period.excludedDays,
         createdAt: period.createdAt.toISOString(),
         updatedAt: period.updatedAt.toISOString(),
       },
