@@ -7,11 +7,8 @@ import periodsRoutes from './routes/periods.js'
 import symptomsRoutes from './routes/symptoms.js'
 import moodsRoutes from './routes/moods.js'
 import chatRoutes from './routes/chat.js'
-import reminderRoutes from './routes/reminders.js'
 import predictionsRoutes from './routes/predictions.js'
 import notificationRoutes from './routes/notifications.js'
-import { sendRemindersToUsers } from './jobs/sendReminders.js'
-import { processDailyNotifications } from './jobs/processNotifications.js'
 
 // Verify chat route is loaded
 if (!chatRoutes) {
@@ -59,10 +56,6 @@ app.get('/', (req, res) => {
       chat: {
         chat: 'POST /api/chat',
       },
-      reminders: {
-        generate: 'POST /api/reminders/generate',
-        status: 'GET /api/reminders/status',
-      },
       notifications: {
         register: 'POST /api/notifications/register-token',
         unregister: 'DELETE /api/notifications/register-token',
@@ -83,13 +76,11 @@ app.use('/api/periods', periodsRoutes)
 app.use('/api/symptoms', symptomsRoutes)
 app.use('/api/moods', moodsRoutes)
 app.use('/api/chat', chatRoutes)
-app.use('/api/reminders', reminderRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/predictions', predictionsRoutes)
 
 // Log that chat route is registered
 console.log('[Server] Chat route registered at /api/chat')
-console.log('[Server] Reminder routes registered at /api/reminders')
 console.log('[Server] Notification routes registered at /api/notifications')
 
 // 404 handler
@@ -118,17 +109,6 @@ if (process.env.VERCEL !== '1' && !process.env.VERCEL_ENV) {
     console.log(`   POST   /api/login-for-other/verify-otp`)
     console.log(`   POST   /api/login-for-other/complete-login`)
     console.log(`   GET    /health`)
-    
-    // Start background jobs
-    console.log(`[Server] Starting background jobs (Interval: 1 hour)`)
-    setInterval(async () => {
-      try {
-        await processDailyNotifications()
-        await sendRemindersToUsers()
-      } catch (err) {
-        console.error('[Server] Background jobs error:', err)
-      }
-    }, 60 * 60 * 1000) // Every hour
   })
 }
 

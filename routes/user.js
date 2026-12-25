@@ -1,6 +1,7 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
+import { ensureRecordedPeriod } from '../lib/recordedPeriod.js'
 
 import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
 
@@ -532,6 +533,20 @@ router.patch('/settings', async (req, res) => {
     })
 
     console.log('[User Settings] Settings updated successfully:', updatedSettings.id)
+
+    if (updateData.lastPeriodDate) {
+      await ensureRecordedPeriod(
+        prisma,
+        dbUser.id,
+        updateData.lastPeriodDate,
+        updatedSettings.periodDuration || updatedSettings.averagePeriodLength || 5
+      )
+      const latest = await prisma.period.findFirst({ where: { userId: dbUser.id }, orderBy: { startDate: 'desc' } })
+      if (latest) {
+        updatedSettings.lastPeriodDate = latest.startDate
+        await prisma.userSettings.update({ where: { id: settings.id }, data: { lastPeriodDate: latest.startDate } })
+      }
+    }
 
     res.json({
       success: true,

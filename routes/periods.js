@@ -1,6 +1,7 @@
 import express from 'express'
 import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
+import { ensureRecordedPeriod } from '../lib/recordedPeriod.js'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
 import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
@@ -231,27 +232,12 @@ router.post('/', async (req, res) => {
 
     const periodLength = userSettings?.periodDuration || userSettings?.averagePeriodLength || 5
 
-    // If they have 0 periods but they have a lastPeriodDate in settings (from onboarding),
-    // and that date is BEFORE the new period they are logging, save it as a real period so it doesn't disappear!
+    // The onboarding date may exist only as a setting. Save it as a period before anything
+    // overwrites it, whether the period being logged is older or newer.
     if (existingPeriodsCount === 0 && userSettings?.lastPeriodDate) {
-      const oldLastDate = new Date(userSettings.lastPeriodDate)
-      const newStartDate = new Date(startDate)
-      
-      if (oldLastDate < newStartDate) {
-        // Calculate end date for the old period
-        const oldEndDate = new Date(oldLastDate)
-        oldEndDate.setDate(oldEndDate.getDate() + periodLength - 1)
-        oldEndDate.setHours(23, 59, 59, 999)
-        
-        await prisma.period.create({
-          data: {
-            userId: dbUserId,
-            startDate: oldLastDate,
-            endDate: oldEndDate,
-            flowLevel: 'medium',
-          }
-        })
-        console.log('[Periods] Converted onboarding lastPeriodDate into a real period:', oldLastDate)
+      const apart = Math.abs(new Date(startDate) - userSettings.lastPeriodDate)
+      if (apart >= periodLength * 24 * 60 * 60 * 1000) {
+        await ensureRecordedPeriod(prisma, dbUserId, userSettings.lastPeriodDate, periodLength)
       }
     }
 
