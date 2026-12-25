@@ -3,11 +3,12 @@ import { clerk } from '../lib/clerk.js'
 import axios from 'axios'
 import prisma from '../lib/prisma.js'
 
-import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
 router.use(verifyClerkAuth)
+router.use(requireAccount)
 
 // Helper function to get database user ID
 async function getDbUserId(req) {

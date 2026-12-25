@@ -3,11 +3,12 @@ import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
-import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
 router.use(verifyClerkAuth)
+router.use(requireAccount)
 
 function parseTimezoneOffset(reqBodyValue, headerValue) {
   if (Number.isFinite(reqBodyValue)) {

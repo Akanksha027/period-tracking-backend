@@ -1,11 +1,12 @@
 import express from 'express'
 import prisma from '../lib/prisma.js'
-import { requireAuth, blockViewerWrites } from '../lib/requireAuth.js'
+import { requireAuth, blockViewerWrites, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
 router.use(requireAuth)
 router.use(blockViewerWrites)
+router.use(requireAccount)
 
 async function getDbUserId(req) {
   // IMPORTANT: Check for OTHER users first (viewers take precedence)

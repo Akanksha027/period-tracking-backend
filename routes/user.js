@@ -3,12 +3,14 @@ import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import { ensureRecordedPeriod } from '../lib/recordedPeriod.js'
 
-import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
+import { findAccount } from '../lib/account.js'
 
 const router = express.Router()
 
 // All routes require authentication
 router.use(verifyClerkAuth)
+router.use(blockViewerWrites)
 
 /**
  * GET /api/user
@@ -16,248 +18,98 @@ router.use(verifyClerkAuth)
  */
 router.get('/', async (req, res) => {
   try {
-    console.log('[User GET] Checking for user:', {
-      clerkId: req.user.clerkId,
-      email: req.user.email,
+    // The stored account type decides. The app's x-view-mode header can never turn a
+    // viewer into an owner or an owner into a viewer.
+    const wantsViewer = String(req.headers['x-view-mode'] || '').toUpperCase() === 'OTHER'
+    let account = await findAccount(prisma, req.user, {
+      settings: true,
+      viewedUser: { include: { settings: true } },
     })
+    const isViewer = account?.userType === 'OTHER'
 
-    const viewModeHeader = req.headers['x-view-mode']
-    const forcedMode = typeof viewModeHeader === 'string' ? viewModeHeader.toUpperCase() : null
-    const forceSelf = forcedMode === 'SELF'
-    const forceOther = forcedMode === 'OTHER'
-
-    let dbUser = null
-
-    // STEP 1: If the client explicitly asked for SELF, or no mode was provided, fetch SELF first
-    if (!forceOther) {
-      console.log('[User GET] Looking for SELF user first')
-      dbUser = await prisma.user.findFirst({
-        where: {
-          OR: [
-            { clerkId: req.user.clerkId },
-            { email: req.user.email },
-          ],
-        },
-        include: {
-          settings: true,
-        },
-      })
-
-      if (dbUser) {
-        console.log('[User GET] Found SELF user:', {
-          id: dbUser.id,
-          email: dbUser.email,
-          userType: dbUser.userType,
-        })
-
-        if (!dbUser.clerkId) {
-          console.log('[User GET] Updating SELF user with Clerk ID:', req.user.clerkId)
-          dbUser = await prisma.user.update({
-            where: { id: dbUser.id },
-            data: {
-              clerkId: req.user.clerkId,
-            },
-            include: {
-              settings: true,
-            },
-          })
-        }
-
-        // Return immediately if we were forced SELF or if no explicit OTHER was requested
-        if (forceSelf || !forceOther) {
-          return res.json({
-            message: 'User profile retrieved',
-            user: {
-              id: dbUser.id,
-              email: dbUser.email,
-              name: dbUser.name,
-              clerkId: dbUser.clerkId,
-              userType: 'SELF',
-              viewedUserId: dbUser.viewedUserId,
-              createdAt: dbUser.createdAt,
-              updatedAt: dbUser.updatedAt,
-              settings: dbUser.settings,
-            },
-          })
-        }
-      }
+    if ((wantsViewer && !isViewer) || (isViewer && !account.viewedUser)) {
+      return res.status(404).json({ error: 'VIEWER_NOT_FOUND', message: 'Viewer access no longer exists.' })
     }
-
-    // STEP 2: If client asked for OTHER (or SELF not found and no explicit SELF), search viewer records
-    if (!dbUser && !forceSelf) {
-      dbUser = await prisma.user.findFirst({
-        where: {
-          clerkId: req.user.clerkId,
-          userType: 'OTHER', // Check for OTHER users first by Clerk ID
-        },
-        include: {
-          settings: true,
-          viewedUser: {
-            include: {
-              settings: true,
-            },
-          },
-        },
-      })
-
-      console.log('[User GET] Found OTHER user by clerkId:', {
-        found: !!dbUser,
-        id: dbUser?.id,
-        email: dbUser?.email,
-        viewedUserId: dbUser?.viewedUserId,
-      })
-
-      // If no OTHER user found by Clerk ID, check by email (for cases where clerkId wasn't set)
-      if (!dbUser && !forceSelf) {
-        console.log('[User GET] No OTHER user found by clerkId, checking by email:', req.user.email)
-        dbUser = await prisma.user.findFirst({
-          where: {
-            email: req.user.email,
-            userType: 'OTHER',
-          },
-          include: {
-            settings: true,
-            viewedUser: {
-              include: {
-                settings: true,
-              },
-            },
-          },
-        })
-        
-        console.log('[User GET] Found OTHER user by email:', {
-          found: !!dbUser,
-          id: dbUser?.id,
-          email: dbUser?.email,
-          clerkId: dbUser?.clerkId,
-          viewedUserId: dbUser?.viewedUserId,
-        })
-        
-        if (dbUser && !dbUser.clerkId) {
-          console.log('[User GET] Found OTHER user with NULL clerk_id (cannot update due to unique constraint):', dbUser.id)
-        }
-      }
-
-      // Additional fallback: If still no OTHER user found, check for OTHER users with NULL clerk_id
-      if (!dbUser && !forceSelf) {
-        console.log('[User GET] No OTHER user found by email, checking for OTHER users with email pattern matching')
-
-        const otherUsersWithNullClerkId = await prisma.user.findMany({
-          where: {
-            userType: 'OTHER',
-            clerkId: null,
-            email: {
-              contains: '.viewer.',
-            },
-            viewedUser: {
-              email: req.user.email,
-            },
-          },
-          include: {
-            settings: true,
-            viewedUser: {
-              include: {
-                settings: true,
-              },
-            },
-          },
-          orderBy: {
-            createdAt: 'desc', // Get the most recent one
-          },
-        })
-
-        console.log('[User GET] Found OTHER users with NULL clerk_id and .viewer. pattern:', otherUsersWithNullClerkId.length)
-
-        if (otherUsersWithNullClerkId.length > 0) {
-          dbUser = otherUsersWithNullClerkId[0]
-          console.log('[User GET] Using OTHER user (cannot set clerk_id due to unique constraint):', {
-            otherUserId: dbUser.id,
-            otherUserEmail: dbUser.email,
-            currentUserClerkId: req.user.clerkId,
-            currentUserEmail: req.user.email,
-            viewedUserId: dbUser.viewedUserId,
-            viewedUserEmail: dbUser.viewedUser?.email,
-          })
-        }
-      }
-    }
-
-    // If no user found at all, DO NOT create one automatically. Return 404.
-    if (!dbUser && !forceOther) {
-      console.log('[User GET] No user found, returning 404 so frontend handles it (Choose Login Type)')
+    if (!account) {
       return res.status(404).json({
         error: 'USER_NOT_FOUND',
         message: 'User profile does not exist yet. Please select a login type in the app.',
       })
-    } else if (!dbUser && forceOther) {
-      console.log('[User GET] Forced OTHER mode but no viewer record found');
-      return res.status(404).json({
-        error: 'VIEWER_NOT_FOUND',
-        message: 'Viewer access no longer exists.',
-      });
     }
 
-    // If this is an OTHER user, we need to return the viewed user's data
-    if (dbUser && dbUser.userType === 'OTHER' && dbUser.viewedUser) {
-      console.log('[User GET] Returning OTHER user data for viewed user:', {
-        otherUserId: dbUser.id,
-        viewedUserId: dbUser.viewedUser.id,
-        viewedUserEmail: dbUser.viewedUser.email,
-      })
-      // Return the OTHER user's info, but the response should indicate
-      // that data operations should use viewedUserId
-      return res.json({
-        message: 'User profile retrieved (viewing for someone else)',
-        user: {
-          id: dbUser.id, // Keep the OTHER user's ID
-          email: dbUser.email,
-          name: dbUser.name,
-          clerkId: dbUser.clerkId,
-          userType: dbUser.userType,
-          viewedUserId: dbUser.viewedUserId,
-          viewedUser: {
-            id: dbUser.viewedUser.id,
-            email: dbUser.viewedUser.email,
-            name: dbUser.viewedUser.name,
-          },
-          createdAt: dbUser.createdAt,
-          updatedAt: dbUser.updatedAt,
-          settings: dbUser.viewedUser.settings, // Return viewed user's settings
-        },
+    if (!isViewer && !account.clerkId) {
+      account = await prisma.user.update({
+        where: { id: account.id },
+        data: { clerkId: req.user.clerkId },
+        include: { settings: true },
       })
     }
 
-    if (forceOther) {
-      console.log('[User GET] Forced OTHER mode but viewer record missing viewedUser data');
-      return res.status(404).json({
-        error: 'VIEWER_NOT_FOUND',
-        message: 'Viewer access no longer exists.',
-      });
-    }
-
-    console.log('[User GET] Returning SELF user data:', {
-      userId: dbUser.id,
-      email: dbUser.email,
-      userType: dbUser.userType,
-    })
-
-    res.json({
-      message: 'User profile retrieved',
+    return res.json({
+      message: isViewer ? 'User profile retrieved (viewing for someone else)' : 'User profile retrieved',
       user: {
-        id: dbUser.id,
-        email: dbUser.email,
-        name: dbUser.name,
-        clerkId: dbUser.clerkId,
-        userType: dbUser.userType,
-        viewedUserId: dbUser.viewedUserId,
-        createdAt: dbUser.createdAt,
-        updatedAt: dbUser.updatedAt,
-        settings: dbUser.settings,
+        id: account.id,
+        email: account.email,
+        name: account.name,
+        clerkId: account.clerkId,
+        userType: isViewer ? 'OTHER' : 'SELF',
+        viewedUserId: account.viewedUserId,
+        ...(isViewer && {
+          viewedUser: {
+            id: account.viewedUser.id,
+            email: account.viewedUser.email,
+            name: account.viewedUser.name,
+          },
+        }),
+        createdAt: account.createdAt,
+        updatedAt: account.updatedAt,
+        settings: isViewer ? account.viewedUser.settings : account.settings,
       },
     })
   } catch (error) {
     console.error('[User] Get error:', error)
-    res.status(500).json({ error: 'Internal server error', details: error.message })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+/**
+ * GET /api/user/viewer - who can see my cycle (at most one person)
+ */
+router.get('/viewer', async (req, res) => {
+  try {
+    const account = await findAccount(prisma, req.user)
+    if (!account || account.userType === 'OTHER') {
+      return res.status(404).json({ error: 'USER_NOT_FOUND' })
+    }
+    const viewer = await prisma.user.findFirst({
+      where: { userType: 'OTHER', viewedUserId: account.id },
+      select: { email: true, name: true, createdAt: true },
+    })
+    res.json({ success: true, viewer })
+  } catch (error) {
+    console.error('[User] Get viewer error:', error)
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+/**
+ * DELETE /api/user/viewer - take that access away. Viewers cannot call this.
+ */
+router.delete('/viewer', async (req, res) => {
+  try {
+    const account = await findAccount(prisma, req.user)
+    if (!account || account.userType === 'OTHER') {
+      return res.status(404).json({ error: 'USER_NOT_FOUND' })
+    }
+    await prisma.$transaction([
+      prisma.user.deleteMany({ where: { userType: 'OTHER', viewedUserId: account.id } }),
+      // Any code already sent or verified must not let them back in.
+      prisma.otpCode.deleteMany({ where: { userId: account.id } }),
+    ])
+    res.json({ success: true })
+  } catch (error) {
+    console.error('[User] Remove viewer error:', error)
+    res.status(500).json({ error: 'Internal server error' })
   }
 })
 
@@ -388,26 +240,8 @@ router.get('/settings', async (req, res) => {
       })
     }
 
-    // If user doesn't exist, create them (similar to PATCH endpoint)
     if (!dbUser) {
-      console.log('[User Settings] User not found in GET, creating new user:', req.user.email)
-      dbUser = await prisma.user.create({
-        data: {
-          email: req.user.email,
-          clerkId: req.user.clerkId,
-          name: req.user.firstName || req.user.lastName
-            ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim()
-            : null,
-          userType: 'SELF',
-          settings: {
-            create: {},
-          },
-        },
-        include: {
-          settings: true,
-        },
-      })
-      console.log('[User Settings] User created in GET:', dbUser.id)
+      return res.status(404).json({ error: 'USER_NOT_FOUND' })
     }
 
     // For OTHER users, use viewed user's settings

@@ -3,6 +3,7 @@ import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import crypto from 'crypto'
 import { requireAuth } from '../lib/requireAuth.js'
+import { findAccount, viewerAccessError } from '../lib/account.js'
 
 const router = express.Router()
 router.use(requireAuth)
@@ -333,6 +334,9 @@ router.post('/verify-credentials', async (req, res) => {
       })
     }
 
+    const denied = await viewerAccessError(prisma, req.user, selfUser)
+    if (denied) return res.status(409).json({ success: false, error: denied })
+
     return res.json({ success: true, email: normalizedEmail })
   } catch (error) {
     console.error('[Login For Other] Verify credentials error:', error)
@@ -385,6 +389,9 @@ router.post('/send-otp', async (req, res) => {
         error: 'No account found with this email address. The person must create an account first using "Login for Yourself".',
       })
     }
+
+    const denied = await viewerAccessError(prisma, req.user, selfUser)
+    if (denied) return res.status(409).json({ error: denied })
 
     // Verify user exists in Clerk (for email sending)
     let clerkUser = null
@@ -663,61 +670,35 @@ router.post('/complete-login', async (req, res) => {
 
     const viewerClerkId = req.user.clerkId
 
-    // STRICT ENFORCEMENT: Check if viewer Clerk ID already has ANY account
-    let otherUser = null
-    console.log('[Login For Other] Resolving viewer account:', {
-      viewerClerkId,
-      viewedUserId: selfUser.id,
-    })
+    // Checked and created in one serializable transaction, so two people finishing at
+    // the same moment cannot both become the viewer.
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const denied = await viewerAccessError(tx, req.user, selfUser)
+        if (denied) return { denied }
 
-    if (viewerClerkId) {
-      const existingUser = await prisma.user.findUnique({
-        where: { clerkId: viewerClerkId },
-        include: {
-          viewedUser: true,
-        }
-      })
+        const existing = await findAccount(tx, req.user)
+        if (existing) return { viewer: existing }
 
-      if (existingUser) {
-        // RULE: One Clerk ID can only have ONE account type
-        if (existingUser.userType === 'SELF') {
-          return res.status(409).json({
-            error: 'You already have a SELF account. Cannot create OTHER account.',
-            message: 'One account can only be SELF or OTHER, not both. Please log out and choose which type you want.',
-          })
-        }
+        const fullName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim()
+        const viewer = await tx.user.create({
+          data: {
+            email: req.user.email.toLowerCase(),
+            clerkId: viewerClerkId,
+            userType: 'OTHER',
+            viewedUserId: selfUser.id,
+            name: fullName || 'Viewer',
+          },
+        })
+        return { viewer }
+      },
+      { isolationLevel: 'Serializable' }
+    )
 
-        // RULE: One OTHER account can only view ONE SELF account
-        if (existingUser.userType === 'OTHER' && existingUser.viewedUserId !== selfUser.id) {
-          return res.status(409).json({
-            error: 'You are already viewing another account.',
-            message: `You are currently viewing ${existingUser.viewedUser?.email}. One account can only view one person.`,
-            currentlyViewing: {
-              email: existingUser.viewedUser?.email,
-              name: existingUser.viewedUser?.name,
-            }
-          })
-        }
-
-        // User already viewing this exact SELF account - return existing record
-        if (existingUser.userType === 'OTHER' && existingUser.viewedUserId === selfUser.id) {
-          otherUser = existingUser
-        }
-      }
+    if (result.denied) {
+      return res.status(409).json({ error: result.denied })
     }
-
-    if (!otherUser) {
-      const fullName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim()
-      otherUser = await prisma.user.create({
-        data: {
-          email: req.user.email.toLowerCase(),
-          clerkId: viewerClerkId,
-          userType: 'OTHER',
-          viewedUserId: selfUser.id,
-          name: fullName || `Viewer for ${selfUser.email}`,
-        },
-      })
-    }
+    const otherUser = result.viewer
 
     console.log('[Login For Other] Final OTHER user:', {
       id: otherUser.id,
@@ -756,6 +737,9 @@ router.post('/complete-login', async (req, res) => {
       },
     })
   } catch (error) {
+    if (error?.code === 'P2034') {
+      return res.status(409).json({ error: 'Someone else was signing in at the same moment. Please try again.' })
+    }
     console.error('[Login For Other] Complete login error:', error)
     res.status(500).json({ error: 'Internal server error' })
   }

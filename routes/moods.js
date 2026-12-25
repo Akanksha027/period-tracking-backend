@@ -3,12 +3,13 @@ import { clerk } from '../lib/clerk.js'
 import prisma from '../lib/prisma.js'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
-import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, blockViewerWrites, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
 router.use(verifyClerkAuth)
 router.use(blockViewerWrites)
+router.use(requireAccount)
 
 async function getDbUserId(req) {
   // IMPORTANT: Check for OTHER users first (viewers take precedence)

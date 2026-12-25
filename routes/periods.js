@@ -4,13 +4,14 @@ import prisma from '../lib/prisma.js'
 import { ensureRecordedPeriod } from '../lib/recordedPeriod.js'
 import { sendNotificationToUser } from '../lib/expoNotifications.js'
 
-import { requireAuth as verifyClerkAuth, blockViewerWrites } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, blockViewerWrites, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
 // All routes require authentication
 router.use(verifyClerkAuth)
 router.use(blockViewerWrites)
+router.use(requireAccount)
 
 /**
  * Helper function to get user's database ID

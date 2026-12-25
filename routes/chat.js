@@ -9,7 +9,7 @@ import {
   inferTimezoneOffsetFromPeriods,
 } from '../utils/cycleInfo.js'
 
-import { requireAuth as verifyClerkAuth } from '../lib/requireAuth.js'
+import { requireAuth as verifyClerkAuth, requireAccount } from '../lib/requireAuth.js'
 
 const router = express.Router()
 
@@ -86,7 +86,7 @@ function getGeminiClient() {
 /**
  * POST /api/chat - Chat with AI
  */
-router.post('/', verifyClerkAuth, async (req, res) => {
+router.post('/', verifyClerkAuth, requireAccount, async (req, res) => {
   try {
     const { messages, symptoms } = req.body
 
