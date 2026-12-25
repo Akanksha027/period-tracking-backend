@@ -40,6 +40,8 @@ model User {
   reminders     Reminder[]
   pushTokens    PushToken[]
   notificationLogs NotificationLog[]
+  careAsOwner   CareMessage[]  @relation("CareOwner")
+  careAsViewer  CareMessage[]  @relation("CareViewer")
   
   @@index([userType])
   @@index([viewedUserId])
@@ -230,4 +232,23 @@ model NotificationLog {
   @@index([userId, audience, category, sentAt])
   @@index([viewerUserId])
   @@map("notification_logs")
+}
+
+// Little notes of care between an owner and their one viewer.
+model CareMessage {
+  id         String    @id @default(uuid())
+  ownerId    String    @map("owner_id")
+  viewerId   String    @map("viewer_id")
+  fromViewer Boolean   @map("from_viewer")
+  senderName String    @map("sender_name")
+  kind       String
+  text       String    @default("")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  readAt     DateTime? @map("read_at")
+
+  owner  User @relation("CareOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  viewer User @relation("CareViewer", fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, viewerId, createdAt])
+  @@map("care_messages")
 }

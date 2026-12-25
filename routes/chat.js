@@ -806,6 +806,17 @@ Follow these instructions exactly in every response.`
     let result
     let lastError = null
     
+    // What was logged today, on the caller's clock (India time if the app did not say).
+    let todayContext = ''
+    if (isViewerMode) {
+      const istDay = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10)
+      const from = new Date(req.body.today?.startDate || `${istDay}T00:00:00+05:30`)
+      const to = new Date(req.body.today?.endDate || `${istDay}T23:59:59+05:30`)
+      const todays = (list) => (list || []).filter((e) => new Date(e.date) >= from && new Date(e.date) <= to)
+      const listed = (list, field) => todays(list).map((e) => e[field]).join(', ') || 'none logged'
+      todayContext = `\nLOGGED TODAY:\n- Moods: ${listed(dbUserWithData?.moods, 'type')}\n- Symptoms: ${listed(dbUserWithData?.symptoms, 'type')}\n- Note: ${listed(dbUserWithData?.notes, 'content')}\n`
+    }
+
     // Retry logic helper function
     const tryWithRetry = async (modelName, maxRetries = 2) => {
       let attempt = 0
@@ -813,7 +824,21 @@ Follow these instructions exactly in every response.`
         try {
           const model = genAI.getGenerativeModel({ 
             model: modelName, 
-            systemInstruction: enhancedSystemPrompt,
+            // A viewer gets a short direct answer: her data, without the long coaching format.
+            systemInstruction: isViewerMode
+              ? `You are Peri Peri Masala. You answer ${viewerName}, who is looking out for ${trackedUserName.split(' ')[0]} and can only view her data.
+
+- Answer only the question asked, in one short paragraph of at most 45 words.
+- Never introduce yourself, greet, or mention that you are an assistant.
+- Call her ${trackedUserName.split(' ')[0]}. Do not state cycle day or phase unless the question is about the cycle.
+- "How is she feeling" or symptoms: say today's logged mood and symptoms. If none are logged today, say so.
+- "Is her cycle on track": say yes, no or too early to tell, with one reason from her dates.
+- End with exactly one simple thing ${viewerName} can do for her.
+- LOGGED TODAY is what is true for today; older entries are history.
+- Use only the data below. Never invent symptoms or moods.
+- Plain sentences: no lists, headings, asterisks, links, brands or emojis.
+${userCycleContext}${todayContext}`
+              : enhancedSystemPrompt,
           })
           
           if (attempt > 0) {

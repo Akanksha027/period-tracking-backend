@@ -8,6 +8,7 @@ import symptomsRoutes from './routes/symptoms.js'
 import moodsRoutes from './routes/moods.js'
 import notesRoutes from './routes/notes.js'
 import chatRoutes from './routes/chat.js'
+import careRoutes from './routes/care.js'
 import predictionsRoutes from './routes/predictions.js'
 import notificationRoutes from './routes/notifications.js'
 
@@ -78,6 +79,7 @@ app.use('/api/symptoms', symptomsRoutes)
 app.use('/api/moods', moodsRoutes)
 app.use('/api/notes', notesRoutes)
 app.use('/api/chat', chatRoutes)
+app.use('/api/care', careRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/predictions', predictionsRoutes)
 
