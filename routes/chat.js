@@ -249,7 +249,6 @@ Follow these instructions exactly in every response.`
         
         // User Basic Info
         userCycleContext += `USER PROFILE (${trackedUserName} - supported by ${viewerName}):\n`
-        userCycleContext += `- Email: ${dbUserWithData.email || 'not provided'}\n`
         
         // Get user's average period length from settings (default 5 days) - use this for all calculations
         const userPeriodLength = dbUserWithData.settings?.periodDuration || 

@@ -2,6 +2,7 @@ import express from 'express'
 import prisma from '../lib/prisma.js'
 import { requireAuth, requireAccount } from '../lib/requireAuth.js'
 import { findAccount } from '../lib/account.js'
+import { sendPushNotifications } from '../lib/expoNotifications.js'
 
 // Viewers may write here: a message of care changes none of the owner's data.
 const router = express.Router()
@@ -23,6 +24,26 @@ async function pairFor(req) {
     select: { id: true },
   })
   return { ownerId: account.id, viewerId: viewer?.id ?? null, isViewer: false, account }
+}
+
+/** Tells the other person's phones that a letter is waiting. The words stay inside the app. */
+async function announceLetter(recipientId, from) {
+  try {
+    const tokens = await prisma.pushToken.findMany({ where: { userId: recipientId } })
+    await sendPushNotifications(
+      tokens.map((token) => ({
+        to: token.expoPushToken,
+        sound: 'default',
+        channelId: 'default',
+        title: `New letter from ${from}`,
+        body: `${from} sent you a letter. Tap to open it.`,
+        data: { screen: 'letters' },
+      }))
+    )
+  } catch (error) {
+    // The letter is already saved; a missed notification must not fail the send.
+    console.error('[Care] Notify error:', error)
+  }
 }
 
 function firstName(req, account) {
@@ -72,10 +93,13 @@ router.post('/', async (req, res) => {
     const { ownerId, viewerId, isViewer, account } = await pairFor(req)
     if (!viewerId) return res.status(409).json({ error: 'No one is connected to this account yet.' })
 
+    const from = firstName(req, account)
     await prisma.careMessage.create({
       // Stickers carry no words.
-      data: { ownerId, viewerId, fromViewer: isViewer, senderName: firstName(req, account), kind, text: kind === 'letter' ? text : '' },
+      data: { ownerId, viewerId, fromViewer: isViewer, senderName: from, kind, text: kind === 'letter' ? text : '' },
     })
+    // Waited for, because the server stops working once it has answered.
+    if (kind === 'letter') await announceLetter(isViewer ? ownerId : viewerId, from)
     res.status(201).json({ success: true })
   } catch (error) {
     console.error('[Care] Send error:', error)
